@@ -5,9 +5,10 @@
 ## 常用命令
 
 ```bash
-swift test                 # 全部测试
-./scripts/install.sh       # 构建并安装到本机（app、命令行、定时任务）
-sweep scan                 # 只读扫描，验证规则在真实数据上的结果
+swift test                                             # 全部测试（Xcode 环境）
+swift test --disable-xctest --enable-swift-testing     # 全部测试（仅安装 Command Line Tools 时）
+./scripts/install.sh                                   # 构建并安装到本机（app、命令行、定时任务）
+sweep scan                                             # 只读扫描，验证规则在真实数据上的结果
 ```
 
 ## 提交与发版

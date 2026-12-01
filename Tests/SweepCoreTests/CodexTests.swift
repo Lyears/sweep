@@ -1,4 +1,5 @@
-import XCTest
+import Foundation
+import Testing
 @testable import SweepCore
 
 private func scan(_ h: TempHome, config: Config = Config(), tight: Bool = false) -> [Candidate] {
@@ -10,8 +11,8 @@ private func find(_ list: [Candidate], _ n: Int) -> Candidate {
     list.first { $0.url.lastPathComponent.contains(CodexFixture.id(n)) }!
 }
 
-final class CodexConversationTests: XCTestCase {
-    func testIdleConversationIsDeletableAndLabelledByAgeBucket() {
+@Suite struct CodexConversationTests {
+    @Test func testIdleConversationIsDeletableAndLabelledByAgeBucket() {
         let h = TempHome()
         let codex = CodexFixture(h)
         codex.session(1, daysAgo: 12)
@@ -24,7 +25,7 @@ final class CodexConversationTests: XCTestCase {
         XCTAssertEqual(find(c, 3).category, "90 天以上没更新")
     }
 
-    func testConversationIdleLessThanAWeekIsKept() {
+    @Test func testConversationIdleLessThanAWeekIsKept() {
         let h = TempHome()
         let codex = CodexFixture(h)
         codex.session(1, daysAgo: 1)
@@ -35,7 +36,7 @@ final class CodexConversationTests: XCTestCase {
         XCTAssertEqual(find(c, 2).category, "3–7 天没更新")
     }
 
-    func testThresholdComesFromItsOwnSetting() {
+    @Test func testThresholdComesFromItsOwnSetting() {
         let h = TempHome()
         let codex = CodexFixture(h)
         codex.session(1, daysAgo: 5)
@@ -44,7 +45,7 @@ final class CodexConversationTests: XCTestCase {
         XCTAssertEqual(scan(h, config: config).deletable.count, 1)
     }
 
-    func testConversationPinnedInCodexIsKept() {
+    @Test func testConversationPinnedInCodexIsKept() {
         let h = TempHome()
         let codex = CodexFixture(h)
         codex.session(1, daysAgo: 300)
@@ -54,7 +55,7 @@ final class CodexConversationTests: XCTestCase {
         XCTAssertEqual(c[0].category, "Codex 里 pin 的")
     }
 
-    func testConversationInThePinnedSectionIsKept() {
+    @Test func testConversationInThePinnedSectionIsKept() {
         let h = TempHome()
         let codex = CodexFixture(h)
         codex.session(1, daysAgo: 300, pinnedSection: true)
@@ -62,7 +63,7 @@ final class CodexConversationTests: XCTestCase {
     }
 
     /// 置顶的是项目文件夹时，里面的对话在 Codex 的 Pinned 列表里同样可见，也要保留。
-    func testConversationWhoseWorkingDirectoryBelongsToAPinnedProjectIsKept() {
+    @Test func testConversationWhoseWorkingDirectoryBelongsToAPinnedProjectIsKept() {
         let h = TempHome()
         let codex = CodexFixture(h)
         codex.session(1, daysAgo: 300, cwd: "/Users/x/Projects/basic-english-850")
@@ -75,7 +76,7 @@ final class CodexConversationTests: XCTestCase {
         XCTAssertTrue(find(c, 3).isDelete)
     }
 
-    func testConversationAssignedToOrListedUnderAPinnedProjectIsKept() {
+    @Test func testConversationAssignedToOrListedUnderAPinnedProjectIsKept() {
         let h = TempHome()
         let codex = CodexFixture(h)
         codex.session(1, daysAgo: 300)
@@ -88,7 +89,7 @@ final class CodexConversationTests: XCTestCase {
         XCTAssertTrue(find(c, 3).isDelete)
     }
 
-    func testArchivedConversationIsDeletableOnceItHasBeenQuietForThreeDays() {
+    @Test func testArchivedConversationIsDeletableOnceItHasBeenQuietForThreeDays() {
         let h = TempHome()
         let codex = CodexFixture(h)
         codex.session(1, daysAgo: 4, archived: true)
@@ -101,7 +102,7 @@ final class CodexConversationTests: XCTestCase {
         XCTAssertEqual(find(c, 3).category, "已归档")
     }
 
-    func testPinnedWinsOverArchived() {
+    @Test func testPinnedWinsOverArchived() {
         let h = TempHome()
         let codex = CodexFixture(h)
         codex.session(1, daysAgo: 50, archived: true)
@@ -109,7 +110,7 @@ final class CodexConversationTests: XCTestCase {
         XCTAssertEqual(scan(h).deletable, [])
     }
 
-    func testSubagentSessionIsDeletedTogetherWithItsParent() {
+    @Test func testSubagentSessionIsDeletedTogetherWithItsParent() {
         let h = TempHome()
         let codex = CodexFixture(h)
         codex.session(1, daysAgo: 40)
@@ -121,7 +122,7 @@ final class CodexConversationTests: XCTestCase {
     }
 
     /// 子 agent 的会话跟随所属对话：所属对话保留，它就保留，哪怕它自己很久没更新。
-    func testSubagentSessionOfAKeptParentIsKept() {
+    @Test func testSubagentSessionOfAKeptParentIsKept() {
         let h = TempHome()
         let codex = CodexFixture(h)
         codex.session(1, daysAgo: 1)
@@ -137,7 +138,7 @@ final class CodexConversationTests: XCTestCase {
         XCTAssertEqual(find(c, 2).category, "子 agent（所属对话保留）")
     }
 
-    func testNestedSubagentFollowsItsRootConversation() {
+    @Test func testNestedSubagentFollowsItsRootConversation() {
         let h = TempHome()
         let codex = CodexFixture(h)
         codex.session(1, daysAgo: 1)
@@ -148,7 +149,7 @@ final class CodexConversationTests: XCTestCase {
         XCTAssertFalse(find(scan(h), 3).isDelete)
     }
 
-    func testSubagentWhoseParentIsGoneFallsBackToItsOwnAge() {
+    @Test func testSubagentWhoseParentIsGoneFallsBackToItsOwnAge() {
         let h = TempHome()
         let codex = CodexFixture(h)
         codex.session(2, daysAgo: 60, role: "worker")
@@ -160,7 +161,7 @@ final class CodexConversationTests: XCTestCase {
         XCTAssertFalse(find(c, 3).isDelete)
     }
 
-    func testSessionFileUnknownToCodexIsDeletableWhenIdle() {
+    @Test func testSessionFileUnknownToCodexIsDeletableWhenIdle() {
         let h = TempHome()
         let codex = CodexFixture(h)
         codex.session(1, daysAgo: 20, inDatabase: false)
@@ -171,7 +172,7 @@ final class CodexConversationTests: XCTestCase {
         XCTAssertFalse(find(c, 2).isDelete)
     }
 
-    func testActivityRecordedInTheDatabaseCountsEvenIfTheFileIsOld() {
+    @Test func testActivityRecordedInTheDatabaseCountsEvenIfTheFileIsOld() {
         let h = TempHome()
         let codex = CodexFixture(h)
         codex.session(1, daysAgo: 60, databaseDaysAgo: 1)
@@ -179,7 +180,7 @@ final class CodexConversationTests: XCTestCase {
     }
 
     /// 读不懂 Codex 的状态就无从知道哪些被 pin 了，这时一条都不能删。
-    func testUnreadableDatabaseKeepsEveryConversation() {
+    @Test func testUnreadableDatabaseKeepsEveryConversation() {
         let h = TempHome()
         let codex = CodexFixture(h, database: false)
         codex.session(1, daysAgo: 300, inDatabase: false)
@@ -189,7 +190,7 @@ final class CodexConversationTests: XCTestCase {
         XCTAssertEqual(c.deletable, [])
     }
 
-    func testUnparsableGlobalStateKeepsEveryConversation() {
+    @Test func testUnparsableGlobalStateKeepsEveryConversation() {
         let h = TempHome()
         let codex = CodexFixture(h)
         codex.session(1, daysAgo: 300)
@@ -197,14 +198,14 @@ final class CodexConversationTests: XCTestCase {
         XCTAssertEqual(scan(h).deletable, [])
     }
 
-    func testWithoutAnyCodexStateFilesTheAgeRuleStillApplies() {
+    @Test func testWithoutAnyCodexStateFilesTheAgeRuleStillApplies() {
         let h = TempHome()
         let codex = CodexFixture(h, database: false)
         codex.session(1, daysAgo: 20, inDatabase: false)
         XCTAssertEqual(scan(h).deletable.count, 1)
     }
 
-    func testSweepMarkProtectsACodexConversation() throws {
+    @Test func testSweepMarkProtectsACodexConversation() throws {
         let h = TempHome()
         let codex = CodexFixture(h)
         let pin = try PinStore(file: h.env().pinsFile).add(label: "调研", sessionID: nil, agent: nil, cwd: nil, now: h.now)
@@ -217,13 +218,13 @@ final class CodexConversationTests: XCTestCase {
     }
 }
 
-final class SummaryGroupTests: XCTestCase {
+@Suite struct SummaryGroupTests {
     private func item(_ bytes: Int64, _ verdict: Verdict, _ category: String?) -> Candidate {
         Candidate(rule: .conversations, url: URL(fileURLWithPath: "/x/\(UUID().uuidString)"), root: URL(fileURLWithPath: "/"),
                   bytes: bytes, lastActivity: nil, verdict: verdict, category: category)
     }
 
-    func testGroupsCandidatesByCategoryAndWhetherTheyWillBeDeleted() {
+    @Test func testGroupsCandidatesByCategoryAndWhetherTheyWillBeDeleted() {
         let rule = ScanSummary.make(from: [
             item(100, .delete(reason: "40 天没更新"), "30–90 天没更新"),
             item(300, .delete(reason: "55 天没更新"), "30–90 天没更新"),
@@ -237,7 +238,7 @@ final class SummaryGroupTests: XCTestCase {
         ])
     }
 
-    func testItemsWithoutCategoryFallBackToReasonForKeptAndOneLineForDeletable() {
+    @Test func testItemsWithoutCategoryFallBackToReasonForKeptAndOneLineForDeletable() {
         let rule = ScanSummary.make(from: [
             item(10, .delete(reason: "9 天没更新"), nil),
             item(20, .delete(reason: "12 天没更新"), nil),
@@ -250,7 +251,7 @@ final class SummaryGroupTests: XCTestCase {
     }
 }
 
-final class ClaudeConversationTests: XCTestCase {
+@Suite struct ClaudeConversationTests {
     let sid = "6c5b11d6-a94a-4a87-9f40-3bf1588a4d90"
 
     private func scan(_ h: TempHome, config: Config = Config()) -> [Candidate] {
@@ -258,7 +259,7 @@ final class ClaudeConversationTests: XCTestCase {
         return Scanner(config: config, env: env, pins: PinStore(file: env.pinsFile)).scan(rules: [.claudeConversations])
     }
 
-    func testIdleSessionIncludesItsSiblingDirectory() {
+    @Test func testIdleSessionIncludesItsSiblingDirectory() {
         let h = TempHome()
         h.file(".claude/projects/-Users-x/\(sid).jsonl")
         h.file(".claude/projects/-Users-x/\(sid)/tool-results/a.txt")
@@ -270,14 +271,14 @@ final class ClaudeConversationTests: XCTestCase {
         XCTAssertEqual(c[0].category, "7–30 天没更新")
     }
 
-    func testSessionIdleLessThanAWeekIsKept() {
+    @Test func testSessionIdleLessThanAWeekIsKept() {
         let h = TempHome()
         h.file(".claude/projects/-Users-x/\(sid).jsonl")
         h.age(".claude", daysAgo: 5)
         XCTAssertEqual(scan(h).deletable, [])
     }
 
-    func testSessionKeptWhenSiblingDirectoryIsFresh() {
+    @Test func testSessionKeptWhenSiblingDirectoryIsFresh() {
         let h = TempHome()
         h.file(".claude/projects/-Users-x/\(sid).jsonl")
         h.file(".claude/projects/-Users-x/\(sid)/tool-results/a.txt")
@@ -286,14 +287,14 @@ final class ClaudeConversationTests: XCTestCase {
         XCTAssertEqual(scan(h).deletable, [])
     }
 
-    func testOrphanSessionDirectoryIsCandidate() {
+    @Test func testOrphanSessionDirectoryIsCandidate() {
         let h = TempHome()
         h.file(".claude/projects/-Users-x/\(sid)/tool-results/a.txt")
         h.age(".claude", daysAgo: 9)
         XCTAssertEqual(scan(h).deletable.map(\.url.lastPathComponent), [sid])
     }
 
-    func testMemoryAndIndexAreNeverCandidates() {
+    @Test func testMemoryAndIndexAreNeverCandidates() {
         let h = TempHome()
         h.file(".claude/projects/-Users-x/memory/MEMORY.md")
         h.file(".claude/projects/-Users-x/sessions-index.json")
@@ -302,7 +303,7 @@ final class ClaudeConversationTests: XCTestCase {
         XCTAssertEqual(scan(h), [])
     }
 
-    func testSessionMarkedWithSweepKeepIsKept() throws {
+    @Test func testSessionMarkedWithSweepKeepIsKept() throws {
         let h = TempHome()
         h.file(".claude/projects/-Users-x/\(sid).jsonl")
         h.age(".claude", daysAgo: 9)
@@ -312,7 +313,7 @@ final class ClaudeConversationTests: XCTestCase {
         XCTAssertTrue(c[0].reason.contains("重要方案"))
     }
 
-    func testCorruptPinsFileKeepsEverySession() {
+    @Test func testCorruptPinsFileKeepsEverySession() {
         let h = TempHome()
         h.file(".claude/projects/-Users-x/\(sid).jsonl")
         h.age(".claude", daysAgo: 9)
@@ -323,7 +324,7 @@ final class ClaudeConversationTests: XCTestCase {
     }
 
     /// Codex 对话和 Claude 对话是两条独立的规则，开关互不影响。
-    func testCodexRuleDoesNotTouchClaudeSessions() {
+    @Test func testCodexRuleDoesNotTouchClaudeSessions() {
         let h = TempHome()
         h.file(".claude/projects/-Users-x/\(sid).jsonl")
         h.age(".claude", daysAgo: 90)
@@ -332,7 +333,7 @@ final class ClaudeConversationTests: XCTestCase {
     }
 }
 
-final class RecordingRuleTests: XCTestCase {
+@Suite struct RecordingRuleTests {
     let dir = "Library/Application Support/Shandianshuo/workspace/history"
 
     private func scan(_ h: TempHome, config: Config = Config()) -> [Candidate] {
@@ -340,7 +341,7 @@ final class RecordingRuleTests: XCTestCase {
         return Scanner(config: config, env: env, pins: PinStore(file: env.pinsFile)).scan(rules: [.recordings])
     }
 
-    func testRecordingsOlderThanAWeekAreDeletableAndRecentOnesKept() {
+    @Test func testRecordingsOlderThanAWeekAreDeletableAndRecentOnesKept() {
         let h = TempHome()
         h.file("\(dir)/recordings/old.wav", bytes: 30_000)
         h.file("\(dir)/recordings/new.wav", bytes: 30_000)
@@ -352,7 +353,7 @@ final class RecordingRuleTests: XCTestCase {
     }
 
     /// 转写文字的索引就在录音目录旁边，它不是录音，不能碰。
-    func testTranscriptionIndexNextToTheRecordingsIsNeverACandidate() {
+    @Test func testTranscriptionIndexNextToTheRecordingsIsNeverACandidate() {
         let h = TempHome()
         h.file("\(dir)/transcriptions.json")
         h.file("\(dir)/recordings/old.wav")
@@ -360,7 +361,7 @@ final class RecordingRuleTests: XCTestCase {
         XCTAssertEqual(scan(h).map(\.url.lastPathComponent), ["old.wav"])
     }
 
-    func testRuleCanBeDisabled() {
+    @Test func testRuleCanBeDisabled() {
         let h = TempHome()
         h.file("\(dir)/recordings/old.wav")
         h.age(dir, daysAgo: 60)
@@ -370,7 +371,7 @@ final class RecordingRuleTests: XCTestCase {
     }
 }
 
-final class WorktreeRuleTests: XCTestCase {
+@Suite struct WorktreeRuleTests {
     private var enabled: Config {
         var c = Config()
         c.workCopies.enabled = true
@@ -395,7 +396,7 @@ final class WorktreeRuleTests: XCTestCase {
         return "Projects/app-worktrees/\(name)"
     }
 
-    func testCleanIdleWorktreeIsDeletable() {
+    @Test func testCleanIdleWorktreeIsDeletable() {
         let h = TempHome()
         let wt = worktree(h)
         h.age(wt, daysAgo: 30)
@@ -403,7 +404,7 @@ final class WorktreeRuleTests: XCTestCase {
         XCTAssertEqual(c.deletable.map(\.url.lastPathComponent), ["wt-old"])
     }
 
-    func testAutomaticRemovalIsOffByDefault() {
+    @Test func testAutomaticRemovalIsOffByDefault() {
         let h = TempHome()
         let wt = worktree(h)
         h.age(wt, daysAgo: 30)
@@ -412,7 +413,7 @@ final class WorktreeRuleTests: XCTestCase {
         XCTAssertEqual(c.deletable, [])
     }
 
-    func testWorktreeWithUncommittedOrUntrackedChangesIsKept() {
+    @Test func testWorktreeWithUncommittedOrUntrackedChangesIsKept() {
         let h = TempHome()
         let wt = worktree(h)
         h.file("\(wt)/notes.md", text: "未提交的东西")
@@ -422,7 +423,7 @@ final class WorktreeRuleTests: XCTestCase {
         XCTAssertTrue(c[0].reason.contains("未提交"))
     }
 
-    func testRecentlyTouchedWorktreeIsKept() {
+    @Test func testRecentlyTouchedWorktreeIsKept() {
         let h = TempHome()
         let wt = worktree(h)
         h.age(wt, daysAgo: 5)
@@ -430,7 +431,7 @@ final class WorktreeRuleTests: XCTestCase {
     }
 
     /// 普通目录（不是 git 工作树）没法判断里面有没有独有的改动，永远只展示。
-    func testPlainDirectoryIsNeverDeletable() {
+    @Test func testPlainDirectoryIsNeverDeletable() {
         let h = TempHome()
         h.file("Projects/app-worktrees/copy/src/main.py")
         h.file("Projects/web-preview-build-20261011/index.html")
@@ -441,7 +442,7 @@ final class WorktreeRuleTests: XCTestCase {
     }
 
     /// 游离 HEAD 上的提交如果不属于任何分支，移除工作树后就找不回来了。
-    func testDetachedWorktreeWithCommitOnNoBranchIsKept() {
+    @Test func testDetachedWorktreeWithCommitOnNoBranchIsKept() {
         let h = TempHome()
         let wt = worktree(h)
         h.git("checkout", "-q", "--detach", in: wt)
@@ -452,7 +453,7 @@ final class WorktreeRuleTests: XCTestCase {
         XCTAssertEqual(scan(h, config: enabled).deletable, [])
     }
 
-    func testRemovingAWorktreeAlsoClearsItsRegistrationInTheMainRepository() throws {
+    @Test func testRemovingAWorktreeAlsoClearsItsRegistrationInTheMainRepository() throws {
         let h = TempHome()
         let wt = worktree(h)
         h.age(wt, daysAgo: 30)
@@ -475,8 +476,8 @@ final class WorktreeRuleTests: XCTestCase {
     }
 }
 
-final class BigItemTests: XCTestCase {
-    func testLargeItemsThatCannotBeCleanedAutomaticallyAreListedButNeverDeletable() {
+@Suite struct BigItemTests {
+    @Test func testLargeItemsThatCannotBeCleanedAutomaticallyAreListedButNeverDeletable() {
         let h = TempHome()
         h.file("Library/Containers/com.docker.docker/Data/vms/0/data/Docker.raw", bytes: 50_000)
         h.file(".codex/thread_history_1.sqlite", bytes: 20_000)
@@ -488,7 +489,7 @@ final class BigItemTests: XCTestCase {
         XCTAssertTrue(c.allSatisfy { !$0.reason.isEmpty && $0.bytes > 0 })
     }
 
-    func testBigItemsAreNeverPartOfACleaningRun() throws {
+    @Test func testBigItemsAreNeverPartOfACleaningRun() throws {
         let h = TempHome()
         h.file(".codex/thread_history_1.sqlite", bytes: 20_000)
         _ = try Runner(env: h.env()).run(mode: .manual)
@@ -496,7 +497,7 @@ final class BigItemTests: XCTestCase {
     }
 }
 
-final class IncludeDisabledTests: XCTestCase {
+@Suite struct IncludeDisabledTests {
     private func home() -> TempHome {
         let h = TempHome()
         let codex = CodexFixture(h)
@@ -514,7 +515,7 @@ final class IncludeDisabledTests: XCTestCase {
     }
 
     /// 关着的规则在界面上也要显示真实数据，所以扫描可以把它们一并量出来。
-    func testCanListWhatADisabledRuleWouldClean() {
+    @Test func testCanListWhatADisabledRuleWouldClean() {
         let h = home()
         let env = h.env()
         let pins = PinStore(file: env.pinsFile)
@@ -523,7 +524,7 @@ final class IncludeDisabledTests: XCTestCase {
         XCTAssertEqual(all.deletable.count, 1)
     }
 
-    func testCleaningRunStillIgnoresDisabledRules() throws {
+    @Test func testCleaningRunStillIgnoresDisabledRules() throws {
         let h = home()
         try codexOff.save(to: h.env().configFile)
         _ = try Runner(env: h.env()).run(mode: .manual)
@@ -531,7 +532,7 @@ final class IncludeDisabledTests: XCTestCase {
         XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: h.path(".codex/sessions/2026/09/01").path).count, 1)
     }
 
-    func testTotalsCountOnlyTheRulesAskedFor() {
+    @Test func testTotalsCountOnlyTheRulesAskedFor() {
         let h = home()
         let env = h.env()
         let all = Scanner(config: codexOff, env: env, pins: PinStore(file: env.pinsFile), includeDisabled: true)
@@ -542,7 +543,7 @@ final class IncludeDisabledTests: XCTestCase {
         XCTAssertEqual(summary.deletable(in: []).bytes, 0)
     }
 
-    func testReportMarksDisabledRulesAndLeavesThemOutOfTheTotal() {
+    @Test func testReportMarksDisabledRulesAndLeavesThemOutOfTheTotal() {
         let h = home()
         let env = h.env()
         let all = Scanner(config: codexOff, env: env, pins: PinStore(file: env.pinsFile), includeDisabled: true)
@@ -553,8 +554,8 @@ final class IncludeDisabledTests: XCTestCase {
     }
 }
 
-final class RuleSwitchTests: XCTestCase {
-    func testReportsWhichRulesAreSwitchedOff() {
+@Suite struct RuleSwitchTests {
+    @Test func testReportsWhichRulesAreSwitchedOff() {
         var c = Config()
         XCTAssertEqual(c.disabledRules, [.artifacts, .workCopies])
         c.conversations.enabled = false
@@ -565,16 +566,16 @@ final class RuleSwitchTests: XCTestCase {
     }
 
     /// 「其他大户」没有开关：它既不算开着（不会清理），也不该被说成「已关闭」。
-    func testBigItemsAreNeitherEnabledNorListedAsSwitchedOff() {
+    @Test func testBigItemsAreNeitherEnabledNorListedAsSwitchedOff() {
         let c = Config()
         XCTAssertFalse(c.isEnabled(.bigItems))
         XCTAssertFalse(c.disabledRules.contains(.bigItems))
     }
 }
 
-final class CompressedSessionTests: XCTestCase {
+@Suite struct CompressedSessionTests {
     /// Codex 会把旧会话压缩成 .jsonl.zst。它们仍然是对话，规则要照常适用。
-    func testCompressedSessionsFollowTheSameRules() {
+    @Test func testCompressedSessionsFollowTheSameRules() {
         let h = TempHome()
         let codex = CodexFixture(h)
         codex.session(1, daysAgo: 40, compressed: true)
@@ -595,7 +596,7 @@ final class CompressedSessionTests: XCTestCase {
     }
 
     /// 压缩文件里搜不到标记串。只要它有可能是某个还没对上号的标记所指的对话，就不能删。
-    func testCompressedSessionThatMightCarryAnUnresolvedMarkIsKept() throws {
+    @Test func testCompressedSessionThatMightCarryAnUnresolvedMarkIsKept() throws {
         let h = TempHome()
         let codex = CodexFixture(h)
         let store = PinStore(file: h.env().pinsFile)
@@ -608,7 +609,7 @@ final class CompressedSessionTests: XCTestCase {
     }
 
     /// 标记串一旦在未压缩的会话里找到，就把会话 ID 记进名单；之后文件被压缩也照样认得。
-    func testMarkIsBoundToItsSessionSoItSurvivesCompression() throws {
+    @Test func testMarkIsBoundToItsSessionSoItSurvivesCompression() throws {
         let h = TempHome()
         let codex = CodexFixture(h)
         let store = PinStore(file: h.env().pinsFile)
@@ -628,7 +629,7 @@ final class CompressedSessionTests: XCTestCase {
         XCTAssertEqual(c[0].category, "已标记")
     }
 
-    func testFilesThatAreNotSessionsAreStillIgnored() {
+    @Test func testFilesThatAreNotSessionsAreStillIgnored() {
         let h = TempHome()
         _ = CodexFixture(h)
         h.file(".codex/sessions/2026/09/01/notes.jsonl.zst")
@@ -638,7 +639,7 @@ final class CompressedSessionTests: XCTestCase {
     }
 }
 
-final class ScanTotalsTests: XCTestCase {
+@Suite struct ScanTotalsTests {
     private func item(_ rule: RuleID, _ path: String, _ bytes: Int64, delete: Bool) -> Candidate {
         Candidate(rule: rule, url: URL(fileURLWithPath: path), root: URL(fileURLWithPath: "/"), bytes: bytes,
                   lastActivity: nil, verdict: delete ? .delete(reason: "x") : .keep(reason: "y"))
@@ -655,7 +656,7 @@ final class ScanTotalsTests: XCTestCase {
         ], date: Date())
     }
 
-    func testScannedTotalDoesNotCountNestedItemsTwice() {
+    @Test func testScannedTotalDoesNotCountNestedItemsTwice() {
         let totals = sample.totals(disabled: [])
         XCTAssertEqual(totals.scanned, 1450)
         XCTAssertEqual(totals.cleanable, 350)
@@ -664,19 +665,19 @@ final class ScanTotalsTests: XCTestCase {
         XCTAssertEqual(totals.scanned, totals.cleanable + totals.switchedOff + totals.kept)
     }
 
-    func testWhatDisabledRulesWouldCleanIsReportedSeparately() {
+    @Test func testWhatDisabledRulesWouldCleanIsReportedSeparately() {
         let totals = sample.totals(disabled: [.dependencies])
         XCTAssertEqual(totals.cleanable, 50)
         XCTAssertEqual(totals.switchedOff, 300)
         XCTAssertEqual(totals.kept, 1100)
     }
 
-    func testRowFiguresStayAsMeasuredForEachRule() {
+    @Test func testRowFiguresStayAsMeasuredForEachRule() {
         XCTAssertEqual(sample[.workCopies]?.keptBytes, 1000)
         XCTAssertEqual(sample[.dependencies]?.deletableBytes, 300)
     }
 
-    func testSummarySavedBeforeTotalsExistedStillGivesSensibleTotals() throws {
+    @Test func testSummarySavedBeforeTotalsExistedStillGivesSensibleTotals() throws {
         let h = TempHome()
         let old = #"{"date":"2026-10-13T13:35:00Z","rules":{"buildCaches":{"deletableBytes":5,"deletableCount":1,"keptBytes":2,"keptCount":1}}}"#
         let summary = try XCTUnwrap(ScanSummary.load(from: h.file("last-scan.json", text: old)))

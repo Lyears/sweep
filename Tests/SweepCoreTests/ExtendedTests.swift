@@ -1,4 +1,5 @@
-import XCTest
+import Foundation
+import Testing
 @testable import SweepCore
 
 private func scan(_ h: TempHome, _ rule: RuleID, config: Config = Config(), tight: Bool = false,
@@ -7,8 +8,8 @@ private func scan(_ h: TempHome, _ rule: RuleID, config: Config = Config(), tigh
     return Scanner(config: config, env: env, pins: PinStore(file: env.pinsFile), tight: tight).scan(rules: [rule])
 }
 
-final class ExtendedConfigTests: XCTestCase {
-    func testDefaultsForSpaceThresholdsAndNewRules() {
+@Suite struct ExtendedConfigTests {
+    @Test func testDefaultsForSpaceThresholdsAndNewRules() {
         let c = Config()
         XCTAssertEqual(c.lowSpaceGB, 100)
         XCTAssertEqual(c.targetFreeGB, 300)
@@ -24,7 +25,7 @@ final class ExtendedConfigTests: XCTestCase {
         XCTAssertTrue(c.packageCaches.paths.contains("~/.docker/scout"))
     }
 
-    func testOldConfigFileWithoutNewKeysStillLoads() throws {
+    @Test func testOldConfigFileWithoutNewKeysStillLoads() throws {
         let h = TempHome()
         let f = h.file("config.json", text: #"{"idleDays": 5}"#)
         let c = try Config.load(from: f)
@@ -33,8 +34,8 @@ final class ExtendedConfigTests: XCTestCase {
     }
 }
 
-final class UnreadableMeasureTests: XCTestCase {
-    func testFlagsTreeContainingUnreadableDirectory() throws {
+@Suite struct UnreadableMeasureTests {
+    @Test func testFlagsTreeContainingUnreadableDirectory() throws {
         let h = TempHome()
         h.file("d/ok.bin")
         h.file("d/locked/secret.bin")
@@ -43,15 +44,15 @@ final class UnreadableMeasureTests: XCTestCase {
         XCTAssertTrue(Measure.measure(h.path("d")).unreadable)
     }
 
-    func testFullyReadableTreeIsNotFlagged() {
+    @Test func testFullyReadableTreeIsNotFlagged() {
         let h = TempHome()
         h.file("d/sub/ok.bin")
         XCTAssertFalse(Measure.measure(h.path("d")).unreadable)
     }
 }
 
-final class AppCacheRuleTests: XCTestCase {
-    func testIdleAppCacheIsDeletable() {
+@Suite struct AppCacheRuleTests {
+    @Test func testIdleAppCacheIsDeletable() {
         let h = TempHome()
         h.file("Library/Caches/com.example.oldapp/data.bin", bytes: 40_000)
         h.age("Library/Caches/com.example.oldapp", daysAgo: 5)
@@ -60,7 +61,7 @@ final class AppCacheRuleTests: XCTestCase {
         XCTAssertEqual(c[0].root.path, h.path("Library/Caches").path)
     }
 
-    func testAppCacheStillBeingWrittenIsKept() {
+    @Test func testAppCacheStillBeingWrittenIsKept() {
         let h = TempHome()
         h.file("Library/Caches/com.example.active/data.bin")
         let c = scan(h, .appCaches)
@@ -69,7 +70,7 @@ final class AppCacheRuleTests: XCTestCase {
     }
 
     /// 系统缓存，以及名义上在 Caches 里、实际是装好的浏览器内核的目录，删了不会自动恢复。
-    func testSystemCachesAndInstalledBrowsersAreNeverCandidates() {
+    @Test func testSystemCachesAndInstalledBrowsersAreNeverCandidates() {
         let h = TempHome()
         h.file("Library/Caches/com.apple.Safari/x.bin")
         h.file("Library/Caches/ms-playwright/chromium-1/chrome")
@@ -79,7 +80,7 @@ final class AppCacheRuleTests: XCTestCase {
         XCTAssertEqual(scan(h, .appCaches), [])
     }
 
-    func testEntriesOwnedByOtherRulesAreNotListedTwice() {
+    @Test func testEntriesOwnedByOtherRulesAreNotListedTwice() {
         let h = TempHome()
         h.file("Library/Caches/Yarn/v6/a.tgz")
         h.file("Library/Caches/pip/a.whl")
@@ -88,7 +89,7 @@ final class AppCacheRuleTests: XCTestCase {
         XCTAssertEqual(scan(h, .appCaches), [])
     }
 
-    func testCacheThatCannotBeFullyReadIsKept() throws {
+    @Test func testCacheThatCannotBeFullyReadIsKept() throws {
         let h = TempHome()
         h.file("Library/Caches/com.example.locked/inner/x.bin")
         h.age("Library/Caches/com.example.locked", daysAgo: 30)
@@ -101,7 +102,7 @@ final class AppCacheRuleTests: XCTestCase {
     }
 }
 
-final class DependencyRuleTests: XCTestCase {
+@Suite struct DependencyRuleTests {
     /// 一个带依赖目录的 Node 项目，整体 daysAgo 天没动。
     private func nodeProject(_ h: TempHome, _ rel: String, daysAgo: Double, git: Bool = false) {
         h.file("\(rel)/package.json", text: "{}")
@@ -111,7 +112,7 @@ final class DependencyRuleTests: XCTestCase {
         h.age(rel, daysAgo: daysAgo)
     }
 
-    func testNodeModulesOfIdleProjectIsDeletable() {
+    @Test func testNodeModulesOfIdleProjectIsDeletable() {
         let h = TempHome()
         nodeProject(h, "Projects/old", daysAgo: 20)
         let c = scan(h, .dependencies)
@@ -119,7 +120,7 @@ final class DependencyRuleTests: XCTestCase {
         XCTAssertEqual(c[0].root.path, h.path("Projects").path)
     }
 
-    func testNodeModulesKeptWhenProjectWasTouchedRecently() {
+    @Test func testNodeModulesKeptWhenProjectWasTouchedRecently() {
         let h = TempHome()
         nodeProject(h, "Projects/app", daysAgo: 20)
         h.age("Projects/app/src/index.ts", daysAgo: 2)
@@ -129,28 +130,28 @@ final class DependencyRuleTests: XCTestCase {
     }
 
     /// 刚装过依赖的项目，即使源码很久没动，也不该马上被清。
-    func testRecentInstallCountsAsActivity() {
+    @Test func testRecentInstallCountsAsActivity() {
         let h = TempHome()
         nodeProject(h, "Projects/app", daysAgo: 60)
         h.age("Projects/app/node_modules/dep", daysAgo: 1)
         XCTAssertEqual(scan(h, .dependencies).deletable, [])
     }
 
-    func testGitActivityCountsEvenWhenFilesAreOld() {
+    @Test func testGitActivityCountsEvenWhenFilesAreOld() {
         let h = TempHome()
         nodeProject(h, "Projects/app", daysAgo: 60, git: true)
         h.file("Projects/app/.git/index")
         XCTAssertEqual(scan(h, .dependencies).deletable, [])
     }
 
-    func testNodeModulesWithoutPackageJsonIsIgnored() {
+    @Test func testNodeModulesWithoutPackageJsonIsIgnored() {
         let h = TempHome()
         h.file("Projects/stuff/node_modules/dep/index.js")
         h.age("Projects/stuff", daysAgo: 90)
         XCTAssertEqual(scan(h, .dependencies), [])
     }
 
-    func testPackagesInOneRepositoryShareItsActivity() {
+    @Test func testPackagesInOneRepositoryShareItsActivity() {
         let h = TempHome()
         h.file("Projects/mono/.git/HEAD", text: "ref: refs/heads/main")
         nodeProject(h, "Projects/mono/apps/a", daysAgo: 60)
@@ -162,7 +163,7 @@ final class DependencyRuleTests: XCTestCase {
         XCTAssertEqual(c.deletable, [])
     }
 
-    func testEachWorktreeIsJudgedOnItsOwn() {
+    @Test func testEachWorktreeIsJudgedOnItsOwn() {
         let h = TempHome()
         nodeProject(h, "Projects/api-worktrees/wt-old", daysAgo: 40)
         nodeProject(h, "Projects/api-worktrees/wt-new", daysAgo: 40)
@@ -174,7 +175,7 @@ final class DependencyRuleTests: XCTestCase {
         XCTAssertEqual(c.deletable.map { $0.url.deletingLastPathComponent().lastPathComponent }, ["wt-old"])
     }
 
-    func testVirtualEnvOfIdleProjectWithLockfileIsDeletable() {
+    @Test func testVirtualEnvOfIdleProjectWithLockfileIsDeletable() {
         let h = TempHome()
         h.file("Projects/svc/uv.lock")
         h.file("Projects/svc/.venv/pyvenv.cfg")
@@ -184,7 +185,7 @@ final class DependencyRuleTests: XCTestCase {
     }
 
     /// 没有锁文件或 requirements 的虚拟环境无法照原样重建，不碰。
-    func testVirtualEnvThatCannotBeRebuiltIsIgnored() {
+    @Test func testVirtualEnvThatCannotBeRebuiltIsIgnored() {
         let h = TempHome()
         h.file("Projects/svc/.venv/pyvenv.cfg")
         h.file("Projects/svc/main.py")
@@ -192,7 +193,7 @@ final class DependencyRuleTests: XCTestCase {
         XCTAssertEqual(scan(h, .dependencies), [])
     }
 
-    func testDirectoryNamedVenvWithoutPyvenvCfgIsIgnored() {
+    @Test func testDirectoryNamedVenvWithoutPyvenvCfgIsIgnored() {
         let h = TempHome()
         h.file("Projects/svc/requirements.txt")
         h.file("Projects/svc/venv/notes.txt")
@@ -200,7 +201,7 @@ final class DependencyRuleTests: XCTestCase {
         XCTAssertEqual(scan(h, .dependencies), [])
     }
 
-    func testDependenciesOfProjectWithRunningProcessAreKept() {
+    @Test func testDependenciesOfProjectWithRunningProcessAreKept() {
         let h = TempHome()
         nodeProject(h, "Projects/daemon", daysAgo: 40)
         var kinds: [CacheKind] = []
@@ -212,14 +213,14 @@ final class DependencyRuleTests: XCTestCase {
         XCTAssertEqual(kinds, [.dependencies])
     }
 
-    func testTightModeShortensTheIdleThreshold() {
+    @Test func testTightModeShortensTheIdleThreshold() {
         let h = TempHome()
         nodeProject(h, "Projects/app", daysAgo: 5)
         XCTAssertEqual(scan(h, .dependencies).deletable, [])
         XCTAssertEqual(scan(h, .dependencies, tight: true).deletable.count, 1)
     }
 
-    func testDisabledRuleYieldsNothing() {
+    @Test func testDisabledRuleYieldsNothing() {
         let h = TempHome()
         nodeProject(h, "Projects/old", daysAgo: 40)
         var config = Config()
@@ -228,34 +229,34 @@ final class DependencyRuleTests: XCTestCase {
     }
 }
 
-final class TightModeTests: XCTestCase {
+@Suite struct TightModeTests {
     private func nextCache(_ h: TempHome, hoursAgo: Double) {
         h.file("Projects/app/package.json", text: "{}")
         h.file("Projects/app/.next/blob.bin", bytes: 40_000)
         h.age("Projects/app/.next", daysAgo: hoursAgo / 24)
     }
 
-    func testBuildCacheIdleForHoursIsOnlyDeletableInTightMode() {
+    @Test func testBuildCacheIdleForHoursIsOnlyDeletableInTightMode() {
         let h = TempHome()
         nextCache(h, hoursAgo: 5)
         XCTAssertEqual(scan(h, .buildCaches).deletable, [])
         XCTAssertEqual(scan(h, .buildCaches, tight: true).deletable.count, 1)
     }
 
-    func testCacheWrittenWithinTheHourIsKeptEvenInTightMode() {
+    @Test func testCacheWrittenWithinTheHourIsKeptEvenInTightMode() {
         let h = TempHome()
         nextCache(h, hoursAgo: 0.2)
         XCTAssertEqual(scan(h, .buildCaches, tight: true).deletable, [])
     }
 
-    func testTightModeClearsPackageCachesRegardlessOfCap() {
+    @Test func testTightModeClearsPackageCachesRegardlessOfCap() {
         let h = TempHome()
         h.file("Library/Caches/Yarn/v6/a.tgz", bytes: 50_000)
         XCTAssertEqual(scan(h, .packageCaches).deletable, [])
         XCTAssertEqual(scan(h, .packageCaches, tight: true).deletable.count, 1)
     }
 
-    func testTightModeAppliesToAgentTempAndAppCaches() {
+    @Test func testTightModeAppliesToAgentTempAndAppCaches() {
         let h = TempHome()
         h.file(".cache/bnbot-layout-abc/out.bin")
         h.file("Library/Caches/com.example.app/data.bin")
@@ -266,7 +267,7 @@ final class TightModeTests: XCTestCase {
     }
 
     /// 空间再紧张，也不加快删除对话。
-    func testTightModeNeverSpeedsUpConversationDeletion() {
+    @Test func testTightModeNeverSpeedsUpConversationDeletion() {
         let h = TempHome()
         h.file(".codex/sessions/2026/10/12/rollout-2026-10-12T00-00-00-01a130dd-f6c0-71a0-8d0b-2948f138ed6c.jsonl")
         h.age(".codex", daysAgo: 2)
@@ -274,14 +275,14 @@ final class TightModeTests: XCTestCase {
     }
 }
 
-final class ExcludeTests: XCTestCase {
+@Suite struct ExcludeTests {
     private func setUpCache(_ h: TempHome) {
         h.file("Projects/app/package.json", text: "{}")
         h.file("Projects/app/.next/blob.bin")
         h.age("Projects/app/.next", daysAgo: 30)
     }
 
-    func testCandidateInsideAnExcludedPathIsDropped() {
+    @Test func testCandidateInsideAnExcludedPathIsDropped() {
         let h = TempHome()
         setUpCache(h)
         var config = Config()
@@ -289,7 +290,7 @@ final class ExcludeTests: XCTestCase {
         XCTAssertEqual(scan(h, .buildCaches, config: config), [])
     }
 
-    func testCandidateContainingAnExcludedPathIsDropped() {
+    @Test func testCandidateContainingAnExcludedPathIsDropped() {
         let h = TempHome()
         setUpCache(h)
         var config = Config()
@@ -297,7 +298,7 @@ final class ExcludeTests: XCTestCase {
         XCTAssertEqual(scan(h, .buildCaches, config: config), [])
     }
 
-    func testUnrelatedExcludeDoesNotAffectOtherCandidates() {
+    @Test func testUnrelatedExcludeDoesNotAffectOtherCandidates() {
         let h = TempHome()
         setUpCache(h)
         var config = Config()
@@ -306,7 +307,7 @@ final class ExcludeTests: XCTestCase {
     }
 }
 
-final class TickTests: XCTestCase {
+@Suite struct TickTests {
     private let gb = Int64(Format.gigabyte)
 
     /// 一个 9 天没动的 .next，加一个 5 小时没动的 .next（只有收紧模式才会清）。
@@ -332,7 +333,7 @@ final class TickTests: XCTestCase {
         try Runner(env: h.env(free: { freeGB * self.gb })).tick()
     }
 
-    func testDoesNothingWhenDailyRunIsRecentAndSpaceIsFine() throws {
+    @Test func testDoesNothingWhenDailyRunIsRecentAndSpaceIsFine() throws {
         let h = home()
         try save(h) { $0.lastDailyRun = h.now }
         let outcome = try tick(h, freeGB: 500)
@@ -340,7 +341,7 @@ final class TickTests: XCTestCase {
         XCTAssertTrue(h.exists("Projects/old/.next"))
     }
 
-    func testRunsDailyCleanOnceADayHasPassed() throws {
+    @Test func testRunsDailyCleanOnceADayHasPassed() throws {
         let h = home()
         try save(h) { $0.lastDailyRun = h.now.addingTimeInterval(-25 * 3600) }
         let outcome = try tick(h, freeGB: 500)
@@ -350,13 +351,13 @@ final class TickTests: XCTestCase {
         XCTAssertNotNil(SweepState.load(from: h.env().stateFile).lastDailyRun)
     }
 
-    func testFirstTickAfterArmingRunsImmediately() throws {
+    @Test func testFirstTickAfterArmingRunsImmediately() throws {
         let h = home()
         try save(h)
         XCTAssertEqual(try tick(h, freeGB: 500).action, .daily)
     }
 
-    func testCleansImmediatelyWhenFreeSpaceDropsBelowTheFloor() throws {
+    @Test func testCleansImmediatelyWhenFreeSpaceDropsBelowTheFloor() throws {
         let h = home()
         try save(h) { $0.lastDailyRun = h.now }
         let outcome = try tick(h, freeGB: 60)
@@ -365,7 +366,7 @@ final class TickTests: XCTestCase {
         XCTAssertFalse(h.exists("Projects/warm/.next"))
     }
 
-    func testEmergencyCleanRunsAtMostOncePerHour() throws {
+    @Test func testEmergencyCleanRunsAtMostOncePerHour() throws {
         let h = home()
         try save(h) {
             $0.lastDailyRun = h.now
@@ -376,7 +377,7 @@ final class TickTests: XCTestCase {
         XCTAssertTrue(h.exists("Projects/warm/.next"))
     }
 
-    func testDailyCleanTightensWhenStillBelowTheTarget() throws {
+    @Test func testDailyCleanTightensWhenStillBelowTheTarget() throws {
         let h = home()
         try save(h) { $0.lastDailyRun = h.now.addingTimeInterval(-25 * 3600) }
         let outcome = try tick(h, freeGB: 200)
@@ -385,7 +386,7 @@ final class TickTests: XCTestCase {
         XCTAssertEqual(outcome.reports.count, 2)
     }
 
-    func testDailyCleanStaysNormalWhenAboveTheTarget() throws {
+    @Test func testDailyCleanStaysNormalWhenAboveTheTarget() throws {
         let h = home()
         try save(h) { $0.lastDailyRun = h.now.addingTimeInterval(-25 * 3600) }
         let outcome = try tick(h, freeGB: 350)
@@ -393,7 +394,7 @@ final class TickTests: XCTestCase {
         XCTAssertEqual(outcome.reports.count, 1)
     }
 
-    func testUnconfirmedTickNeverDeletesEvenWhenSpaceIsLow() throws {
+    @Test func testUnconfirmedTickNeverDeletesEvenWhenSpaceIsLow() throws {
         let h = home()
         try save(h, armed: false)
         let outcome = try tick(h, freeGB: 10)
@@ -402,20 +403,20 @@ final class TickTests: XCTestCase {
         XCTAssertGreaterThan(outcome.pendingBytes, 0)
     }
 
-    func testUnconfirmedTickAsksForConfirmationOnlyOnceADay() throws {
+    @Test func testUnconfirmedTickAsksForConfirmationOnlyOnceADay() throws {
         let h = home()
         try save(h, armed: false)
         XCTAssertEqual(try tick(h, freeGB: 10).action, .pendingConfirmation)
         XCTAssertEqual(try tick(h, freeGB: 10).action, .none)
     }
 
-    func testReportsWhenSpaceIsStillBelowTheFloorAfterCleaning() throws {
+    @Test func testReportsWhenSpaceIsStillBelowTheFloorAfterCleaning() throws {
         let h = home()
         try save(h) { $0.lastDailyRun = h.now }
         XCTAssertTrue(try tick(h, freeGB: 60).stillLow)
     }
 
-    func testStillLowNoticeIsRaisedAtMostOncePerDay() throws {
+    @Test func testStillLowNoticeIsRaisedAtMostOncePerDay() throws {
         let h = home()
         try save(h) {
             $0.lastDailyRun = h.now
@@ -424,7 +425,7 @@ final class TickTests: XCTestCase {
         XCTAssertFalse(try tick(h, freeGB: 60).stillLow)
     }
 
-    func testAccumulatesFreedBytesAcrossBothPasses() throws {
+    @Test func testAccumulatesFreedBytesAcrossBothPasses() throws {
         let h = home()
         try save(h) { $0.lastDailyRun = h.now.addingTimeInterval(-25 * 3600) }
         let outcome = try tick(h, freeGB: 200)
@@ -434,9 +435,9 @@ final class TickTests: XCTestCase {
     }
 }
 
-final class BuiltInListTests: XCTestCase {
+@Suite struct BuiltInListTests {
     /// 旧版本把整份路径列表写进了配置文件。升级后新增的内置路径不能被它盖住。
-    func testListsSavedByOlderVersionsDoNotHideNewBuiltIns() throws {
+    @Test func testListsSavedByOlderVersionsDoNotHideNewBuiltIns() throws {
         let h = TempHome()
         let f = h.file("config.json", text: #"{"packageCaches": {"enabled": true, "paths": ["~/Library/Caches/Yarn"], "totalCapGB": 20}, "agentTemp": {"globs": ["~/.cache/old-*"]}}"#)
         let c = try Config.load(from: f)
@@ -445,7 +446,7 @@ final class BuiltInListTests: XCTestCase {
         XCTAssertFalse(c.agentTemp.globs.contains("~/.cache/old-*"))
     }
 
-    func testUserAdditionsAreAppendedToBuiltIns() throws {
+    @Test func testUserAdditionsAreAppendedToBuiltIns() throws {
         let h = TempHome()
         var c = Config()
         c.packageCaches.extraPaths = ["~/.cache/huggingface"]
@@ -460,7 +461,7 @@ final class BuiltInListTests: XCTestCase {
         XCTAssertTrue(loaded.appCaches.skipPrefixes.contains("com.apple."))
     }
 
-    func testSavedFileContainsOnlyUserAdditionsNotBuiltIns() throws {
+    @Test func testSavedFileContainsOnlyUserAdditionsNotBuiltIns() throws {
         let h = TempHome()
         try Config().save(to: h.path("config.json"))
         let text = try String(contentsOf: h.path("config.json"), encoding: .utf8)
@@ -469,7 +470,7 @@ final class BuiltInListTests: XCTestCase {
     }
 }
 
-final class AIToolCacheTests: XCTestCase {
+@Suite struct AIToolCacheTests {
     private func home() -> TempHome {
         let h = TempHome()
         for name in ["com.openai.atlas", "ChatGPTHelper", "ai.bnbot.app", "BNBot", "com.exafunction.windsurf.ShipIt",
@@ -482,24 +483,24 @@ final class AIToolCacheTests: XCTestCase {
     }
 
     /// AI 工具和 agent 的缓存默认保留，但仍然列出来，让用户看得到占了多少。
-    func testAIToolCachesAreListedButKeptByDefault() {
+    @Test func testAIToolCachesAreListedButKeptByDefault() {
         let c = scan(home(), .appCaches)
         XCTAssertEqual(c.deletable.map(\.url.lastPathComponent), ["Vivaldi"])
         XCTAssertEqual(c.count, 10)
         XCTAssertTrue(c.filter { !$0.isDelete }.allSatisfy { $0.reason.contains("AI") })
     }
 
-    func testAIToolCachesStayKeptInTightMode() {
+    @Test func testAIToolCachesStayKeptInTightMode() {
         XCTAssertEqual(scan(home(), .appCaches, tight: true).deletable.map(\.url.lastPathComponent), ["Vivaldi"])
     }
 
-    func testAIToolCachesAreCleanedOnceTheUserOptsIn() {
+    @Test func testAIToolCachesAreCleanedOnceTheUserOptsIn() {
         var config = Config()
         config.appCaches.keepAITools = false
         XCTAssertEqual(scan(home(), .appCaches, config: config).deletable.count, 10)
     }
 
-    func testKeepAIToolsDefaultsToOnAndSurvivesRoundTrip() throws {
+    @Test func testKeepAIToolsDefaultsToOnAndSurvivesRoundTrip() throws {
         let h = TempHome()
         XCTAssertTrue(Config().appCaches.keepAITools)
         var c = Config()
@@ -509,13 +510,13 @@ final class AIToolCacheTests: XCTestCase {
     }
 }
 
-final class RichSummaryTests: XCTestCase {
+@Suite struct RichSummaryTests {
     private func item(_ path: String, _ bytes: Int64, _ verdict: Verdict, rule: RuleID = .buildCaches) -> Candidate {
         Candidate(rule: rule, url: URL(fileURLWithPath: path), root: URL(fileURLWithPath: "/"), bytes: bytes,
                   lastActivity: nil, verdict: verdict)
     }
 
-    func testKeepsTheLargestDeletableItemsOfEachRule() {
+    @Test func testKeepsTheLargestDeletableItemsOfEachRule() {
         let items = (1...12).map { item("/p/c\($0)", Int64($0), .delete(reason: "\($0) 天没更新")) }
         let rule = ScanSummary.make(from: items, date: Date())[.buildCaches]!
         XCTAssertEqual(rule.top.count, 8)
@@ -524,7 +525,7 @@ final class RichSummaryTests: XCTestCase {
         XCTAssertEqual(rule.deletableCount, 12)
     }
 
-    func testGroupsKeptItemsByReasonLargestFirst() {
+    @Test func testGroupsKeptItemsByReasonLargestFirst() {
         let rule = ScanSummary.make(from: [
             item("/a", 10, .keep(reason: "最近在用")),
             item("/b", 20, .keep(reason: "最近在用")),
@@ -536,7 +537,7 @@ final class RichSummaryTests: XCTestCase {
         ])
     }
 
-    func testSummarySavedByOlderVersionStillLoads() throws {
+    @Test func testSummarySavedByOlderVersionStillLoads() throws {
         let h = TempHome()
         let old = #"{"date":"2026-10-13T13:35:00Z","rules":{"buildCaches":{"deletableBytes":5,"deletableCount":1,"keptBytes":2,"keptCount":1}}}"#
         let f = h.file("last-scan.json", text: old)
@@ -546,7 +547,7 @@ final class RichSummaryTests: XCTestCase {
     }
 }
 
-final class HistoryTests: XCTestCase {
+@Suite struct HistoryTests {
     private func home() -> TempHome {
         let h = TempHome()
         h.file("Projects/old/package.json", text: "{}")
@@ -555,7 +556,7 @@ final class HistoryTests: XCTestCase {
         return h
     }
 
-    func testManualRunIsAppendedToHistory() throws {
+    @Test func testManualRunIsAppendedToHistory() throws {
         let h = home()
         let outcome = try Runner(env: h.env()).run(mode: .manual)
         let history = SweepState.load(from: h.env().stateFile).history
@@ -565,7 +566,7 @@ final class HistoryTests: XCTestCase {
         XCTAssertEqual(history[0].freedBytes, outcome.report?.freedBytes)
     }
 
-    func testTickRecordsWhyItRan() throws {
+    @Test func testTickRecordsWhyItRan() throws {
         let h = home()
         var s = SweepState()
         s.armed = true
@@ -575,13 +576,13 @@ final class HistoryTests: XCTestCase {
         XCTAssertEqual(SweepState.load(from: h.env().stateFile).history.map(\.kind), ["emergency"])
     }
 
-    func testDryRunIsNotRecorded() throws {
+    @Test func testDryRunIsNotRecorded() throws {
         let h = home()
         _ = try Runner(env: h.env()).run(mode: .manual, dryRun: true)
         XCTAssertEqual(SweepState.load(from: h.env().stateFile).history, [])
     }
 
-    func testHistoryKeepsOnlyTheMostRecentRuns() throws {
+    @Test func testHistoryKeepsOnlyTheMostRecentRuns() throws {
         let h = home()
         var s = SweepState()
         s.history = (0..<30).map { RunRecord(date: h.now, kind: "daily", deletedCount: $0, freedBytes: 1, errorCount: 0) }
@@ -593,7 +594,7 @@ final class HistoryTests: XCTestCase {
         XCTAssertEqual(history.first?.deletedCount, 11)
     }
 
-    func testStateSavedByOlderVersionStillLoadsAndKeepsArmedFlag() throws {
+    @Test func testStateSavedByOlderVersionStillLoadsAndKeepsArmedFlag() throws {
         let h = TempHome()
         h.file("Library/Application Support/Sweep/state.json", text: #"{"armed":true,"lastDeletedCount":0,"lastErrorCount":0,"lastFreedBytes":0,"totalFreedBytes":0}"#)
         let state = SweepState.load(from: h.env().stateFile)
@@ -602,9 +603,9 @@ final class HistoryTests: XCTestCase {
     }
 }
 
-final class RuleDetailTests: XCTestCase {
+@Suite struct RuleDetailTests {
     /// 说明文字里的阈值要跟着设置走，否则界面会和实际行为对不上。
-    func testDetailReflectsConfiguredThresholds() {
+    @Test func testDetailReflectsConfiguredThresholds() {
         var config = Config()
         config.idleDays = 5
         config.buildCaches.sizeCapGB = 12
@@ -617,21 +618,21 @@ final class RuleDetailTests: XCTestCase {
         XCTAssertTrue(RuleID.conversations.detail(config).contains("5 天"))
     }
 
-    func testAppCacheDetailSaysWhetherAIToolCachesAreKept() {
+    @Test func testAppCacheDetailSaysWhetherAIToolCachesAreKept() {
         var config = Config()
         XCTAssertTrue(RuleID.appCaches.detail(config).contains("AI"))
         config.appCaches.keepAITools = false
         XCTAssertFalse(RuleID.appCaches.detail(config).contains("AI"))
     }
 
-    func testEveryRuleHasADetail() {
+    @Test func testEveryRuleHasADetail() {
         for rule in RuleID.allCases { XCTAssertFalse(rule.detail(Config()).isEmpty, "\(rule)") }
     }
 }
 
-final class InterruptedRunTests: XCTestCase {
+@Suite struct InterruptedRunTests {
     /// 清理可能中途被终止。每删完一项，日志里就必须已经有它的记录，而不是等整轮结束才写。
-    func testLogLineIsWrittenBeforeTheNextItemIsTouched() {
+    @Test func testLogLineIsWrittenBeforeTheNextItemIsTouched() {
         let h = TempHome()
         let env = h.env()
         h.file("Projects/a/.next/blob.bin")
@@ -652,7 +653,7 @@ final class InterruptedRunTests: XCTestCase {
     }
 }
 
-final class ExternalReferenceTests: XCTestCase {
+@Suite struct ExternalReferenceTests {
     private func idleProject(_ h: TempHome, _ rel: String) {
         h.file("\(rel)/package.json", text: "{}")
         h.file("\(rel)/node_modules/dep/index.js", bytes: 20_000)
@@ -665,7 +666,7 @@ final class ExternalReferenceTests: XCTestCase {
     }
 
     /// 全局 link 的命令、技能链接、定时任务会在项目「闲置」时照样用到它的依赖。
-    func testDependenciesOfProjectReferencedFromOutsideAreKept() {
+    @Test func testDependenciesOfProjectReferencedFromOutsideAreKept() {
         let h = TempHome()
         h.file("Projects/kit/.git/HEAD", text: "ref: refs/heads/main")
         idleProject(h, "Projects/kit/cli")
@@ -677,7 +678,7 @@ final class ExternalReferenceTests: XCTestCase {
         XCTAssertTrue(c.allSatisfy { $0.reason.contains("引用") })
     }
 
-    func testReferenceIntoAnotherProjectDoesNotProtectThisOne() {
+    @Test func testReferenceIntoAnotherProjectDoesNotProtectThisOne() {
         let h = TempHome()
         idleProject(h, "Projects/kit")
         idleProject(h, "Projects/kit-legacy")
@@ -686,14 +687,14 @@ final class ExternalReferenceTests: XCTestCase {
         XCTAssertEqual(c.deletable.map { $0.url.deletingLastPathComponent().lastPathComponent }, ["kit-legacy"])
     }
 
-    func testReferenceComparisonIgnoresCase() {
+    @Test func testReferenceComparisonIgnoresCase() {
         let h = TempHome()
         idleProject(h, "Projects/Kit")
         h.age("Projects", daysAgo: 40)
         XCTAssertEqual(scan(h, references: [h.path("projects/kit/cli").path]).deletable, [])
     }
 
-    func testCollectsRealPathsOfSymlinksIncludingScopedPackages() throws {
+    @Test func testCollectsRealPathsOfSymlinksIncludingScopedPackages() throws {
         let h = TempHome()
         let fm = FileManager.default
         h.dir("Projects/kit/cli")
@@ -707,7 +708,7 @@ final class ExternalReferenceTests: XCTestCase {
         XCTAssertEqual(Set(found), [h.path("Projects/kit/cli").path, h.path("Projects/other").path])
     }
 
-    func testCollectsAbsolutePathsFromLaunchAgentPlists() throws {
+    @Test func testCollectsAbsolutePathsFromLaunchAgentPlists() throws {
         let h = TempHome()
         let plist: [String: Any] = [
             "Label": "com.example.job",

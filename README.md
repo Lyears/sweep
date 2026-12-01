@@ -35,7 +35,7 @@ Automatic cleanup stays off until you confirm a cleanup by hand once.
 ./scripts/uninstall.sh   # uninstall (keeps settings, pin list and logs)
 ```
 
-Requires Xcode (for the Swift toolchain and test frameworks). A source install puts its own scheduled job in `~/Library/LaunchAgents`, and the app then skips registering its bundled one.
+Requires Xcode or Apple Command Line Tools (the Swift toolchain; tests use Swift Testing and run without full Xcode). A source install puts its own scheduled job in `~/Library/LaunchAgents`, and the app then skips registering its bundled one.
 
 ## When it cleans
 
@@ -57,12 +57,13 @@ Tighter rules mean: cache rules go from "untouched for 3 days" to "untouched for
 | Worktrees and build copies | `~/Projects/*-worktrees/*`, `~/Projects/*-build*`, `~/.codex/worktrees/*/*` | Clean git worktrees, untouched for 14 days, with all commits on a branch | Off |
 | Package and tool caches | Yarn, npm, pnpm, bun, uv and pip download caches; Docker Scout | All emptied once their total exceeds 20 GB | On |
 | App caches | Other apps' caches in `~/Library/Caches` | Untouched for 3 days | On |
-| Agent temp directories | `~/.cache/bnbot-*`, `~/Library/Caches/bnbot-*` | Untouched for 3 days | On |
+| Agent temp directories | `~/.cache/bnbot-*`, `~/Library/Caches/bnbot-*`, `~/.gemini/antigravity/crashes/*` | Untouched for 3 days | On |
 | Codex conversations | Session files in `~/.codex/sessions` and `archived_sessions`, including compressed `.jsonl.zst` | See the next section | On |
 | Claude conversations | `~/.claude/projects/*/<uuid>.jsonl` and the matching directory | Untouched for 7 days and not pinned | On |
-| Agent artifacts | `~/.codex/visualizations`, `generated_images` | Untouched for 30 days | Off |
+| Antigravity conversations | Conversation DBs, `brain/<uuid>`, and annotations under `~/.gemini/antigravity` (plus `-ide`, `-cli`) | See the next section | On |
+| Agent artifacts | `~/.codex/visualizations`, `generated_images`, `~/.gemini/antigravity/browser_recordings` | Untouched for 30 days | Off |
 | Voice-input recordings | Shandianshuo's `workspace/history/recordings` | Older than 7 days | On |
-| Other large items | Docker's virtual disk, the Claude desktop VM image, Codex's index database, BNBot's log database | Never cleaned, only shown | — |
+| Other large items | Docker's virtual disk, the Claude desktop VM image, Codex's index database, Antigravity's index database, BNBot's log database | Never cleaned, only shown | — |
 
 These are the built-in defaults. Switches and thresholds can be changed under Settings in the menu bar panel and are stored in `~/Library/Application Support/Sweep/config.json`. Built-in path lists live in the code; the config file only stores additions (`extraPaths` and so on) and `excludes` (paths no rule will ever touch).
 
@@ -95,6 +96,22 @@ If Codex's state can't be read, no Codex conversation is deleted.
 
 Codex compresses old sessions into `.jsonl.zst`, and compressed files can't be searched for pin markers. So every scan binds `sweep keep` markers to their session IDs while the session file is still uncompressed. For markers that haven't been bound yet, any compressed file updated after the marker was created is treated as "might be it" and kept.
 
+### How Antigravity (`agy`) conversations are judged
+
+Sweep reads Antigravity's `conversation_summaries.db` and `annotations/<uuid>.pbtxt` read-only and groups UUID-named items across `conversations/`, `conversations_archive/`, `brain/<uuid>/`, `annotations/<uuid>.pbtxt`, and `implicit/<uuid>.pb` (never touching `knowledge/`, global `scratch/`, `builtin/`, or config):
+
+| Group | Action |
+|---|---|
+| Running or not fully idle (`RUNNING` / `CANCELLING` / `not_fully_idle`) | Keep |
+| Pinned or starred in Antigravity | Keep |
+| Marked with `sweep keep` (via `ANTIGRAVITY_CONVERSATION_ID` or `transcript.jsonl` markers) | Keep |
+| Updated or viewed within 7 days (ignoring `.db-shm` and empty `.db-wal` from read-only opens) | Keep |
+| Untouched for more than 7 days | Delete (`.db` / `-wal` / `-shm`, `brain/<uuid>`, and annotation together) |
+| Archived | Delete after 3 quiet days |
+| Sub-agents and side questions | Follow their root conversation: kept if it is kept, deleted if it is deleted |
+
+If `conversation_summaries.db` can't be read, no Antigravity conversation is deleted; an unreadable annotation file keeps that conversation.
+
 ## Safety rules
 
 These are hard-coded and covered by tests:
@@ -123,8 +140,8 @@ The instruction for this lives in `~/.claude/CLAUDE.md` and `~/.codex/AGENTS.md`
 
 Conversations are recognized in two ways:
 
-- Claude Code exposes `CLAUDE_CODE_SESSION_ID`, so the session ID goes straight into the pin list.
-- The command prints a marker (`sweep-pin:v1:<uuid>`). Command output is written into the session file, and before deleting, Sweep searches the file for markers in the pin list. This is how Codex conversations are recognized.
+- Claude Code and Antigravity expose `CLAUDE_CODE_SESSION_ID` and `ANTIGRAVITY_CONVERSATION_ID`, so the session ID goes straight into the pin list.
+- The command prints a marker (`sweep-pin:v1:<uuid>`). Command output is written into the session file, and before deleting, Sweep searches the file for markers in the pin list. Codex and Antigravity transcripts support this layer.
 
 Only markers registered in the pin list count, so the prefix appearing in docs or source code never pins anything by accident.
 
@@ -180,7 +197,7 @@ sweep procs on | off  # turn automatic ending on / off
 ## Command line
 
 ```bash
-sweep scan [--all] [--tight]    # scan only and list what would be cleaned
+sweep scan [--all] [--tight] [--rule <rule>] # scan only and list what would be cleaned; --rule filters to specific rules
 sweep scan --timing             # time each rule's scan
 sweep run [--dry-run] [--tight] # clean now
 sweep status                    # status

@@ -35,7 +35,7 @@ macOS 菜单栏小工具：自动清理构建缓存、闲置依赖、各类下�
 ./scripts/uninstall.sh   # 卸载（保留配置、标记名单和日志）
 ```
 
-需要 Xcode（用到其中的 Swift 工具链和测试框架）。源码安装会在 `~/Library/LaunchAgents` 放自己的定时任务，此时 app 不会再注册它内置的那一份。
+需要 Xcode 或 Apple Command Line Tools（Swift 工具链；测试使用 Swift Testing，无需完整 Xcode）。源码安装会在 `~/Library/LaunchAgents` 放自己的定时任务，此时 app 不会再注册它内置的那一份。
 
 ## 什么时候清理
 
@@ -57,12 +57,13 @@ macOS 菜单栏小工具：自动清理构建缓存、闲置依赖、各类下�
 | 工作树和构建副本 | `~/Projects/*-worktrees/*`、`~/Projects/*-build*`、`~/.codex/worktrees/*/*` | 干净、14 天没动、提交都在分支上的 git 工作树 | 关 |
 | 包与工具缓存 | Yarn、npm、pnpm、bun、uv、pip 的下载缓存，Docker Scout | 合计超过 20 GB 时全部清空 | 开 |
 | 应用缓存 | `~/Library/Caches` 下其他应用的缓存 | 3 天没更新 | 开 |
-| Agent 临时目录 | `~/.cache/bnbot-*`、`~/Library/Caches/bnbot-*` | 3 天没更新 | 开 |
+| Agent 临时目录 | `~/.cache/bnbot-*`、`~/Library/Caches/bnbot-*`、`~/.gemini/antigravity/crashes/*` | 3 天没更新 | 开 |
 | Codex 对话 | `~/.codex/sessions`、`archived_sessions` 里的会话文件，含压缩后的 `.jsonl.zst` | 见下一节 | 开 |
 | Claude 对话 | `~/.claude/projects/*/<uuid>.jsonl` 及同名目录 | 7 天没更新且未标记 | 开 |
-| Agent 产物 | `~/.codex/visualizations`、`generated_images` | 30 天没更新 | 关 |
+| Antigravity 对话 | `~/.gemini/antigravity`（及 `-ide`、`-cli`）下的对话库、`brain/<uuid>` 与标注 | 见下一节 | 开 |
+| Agent 产物 | `~/.codex/visualizations`、`generated_images`、`~/.gemini/antigravity/browser_recordings` | 30 天没更新 | 关 |
 | 语音输入的录音 | 闪电说的 `workspace/history/recordings` | 7 天前的 | 开 |
-| 其他大户 | Docker 虚拟磁盘、Claude 虚拟机镜像、Codex 索引库、BNBot 日志库 | 永不清理，只显示体积 | — |
+| 其他大户 | Docker 虚拟磁盘、Claude 虚拟机镜像、Codex 索引库、Antigravity 索引库、BNBot 日志库 | 永不清理，只显示体积 | — |
 
 上表是程序的默认值。开关和阈值在菜单栏的「设置」里改，保存在 `~/Library/Application Support/Sweep/config.json`。内置的路径列表写在代码里，配置文件只保存额外添加的（`extraPaths` 等）和 `excludes`（任何规则都不碰的路径）。
 
@@ -95,6 +96,22 @@ Sweep 只读地查看 Codex 自己的状态（`state_5.sqlite` 和 `.codex-globa
 
 Codex 会把旧会话压缩成 `.jsonl.zst`，压缩后的内容无法搜索标记串。所以每次扫描都会趁会话文件还没被压缩，把 `sweep keep` 的标记串对上会话 ID 并写进名单；对于还没对上号的标记，任何在它之后更新过的压缩文件都按「可能是它」保留。
 
+### Antigravity（agy）对话怎么判断
+
+Sweep 只读地查看 Antigravity 的 `conversation_summaries.db` 和 `annotations/<uuid>.pbtxt`，按 UUID 归组 `conversations/`、`conversations_archive/`、`brain/<uuid>/`、`annotations/<uuid>.pbtxt` 和 `implicit/<uuid>.pb`（不碰 `knowledge/`、全局 `scratch/`、`builtin/` 等非对话目录）：
+
+| 类别 | 处理 |
+|---|---|
+| 正在运行或尚未空闲的（`RUNNING` / `CANCELLING` / `not_fully_idle`） | 保留 |
+| 在 Antigravity 里置顶（`pinned`）或标星（`starred`）的 | 保留 |
+| 用 `sweep keep` 标记的（按 `ANTIGRAVITY_CONVERSATION_ID` 或 `transcript.jsonl` 标记串识别） | 保留 |
+| 7 天内更新或查看过的（忽略 SQLite 只读打开产生的 `.db-shm` 和空 `.db-wal`） | 保留 |
+| 7 天以上没更新的 | 删除（连同 `.db` / `-wal` / `-shm`、`brain/<uuid>` 和标注一并清理） |
+| 已归档的 | 安静 3 天后删除 |
+| 子 agent 与分支问题（side question） | 跟随所属根对话：根对话保留它就保留，根对话可清理它也可清理 |
+
+读不懂 `conversation_summaries.db` 时，一条 Antigravity 对话都不删；单个标注文件读不懂时保留该对话。
+
 ## 保护规则
 
 这些写死在代码里，并且都有测试覆盖：
@@ -123,8 +140,8 @@ sweep keep "标签"
 
 识别方式有两层：
 
-- Claude Code 的环境里有 `CLAUDE_CODE_SESSION_ID`，直接按会话 ID 记入名单。
-- 命令会输出一个标记串（`sweep-pin:v1:<uuid>`）。命令输出会被记入会话文件，清理前会在文件里查找名单中登记过的标记串。Codex 靠这一层。
+- Claude Code 和 Antigravity 的环境里分别有 `CLAUDE_CODE_SESSION_ID` 和 `ANTIGRAVITY_CONVERSATION_ID`，直接按会话 ID 记入名单。
+- 命令会输出一个标记串（`sweep-pin:v1:<uuid>`）。命令输出会被记入会话文件，清理前会在文件里查找名单中登记过的标记串。Codex 和 Antigravity 的 transcript 都支持这一层。
 
 只有名单里登记过的标记串才算数，所以文档或源码里出现这个前缀不会造成误标记。
 
@@ -180,7 +197,7 @@ sweep procs on | off  # 开启 / 关闭自动结束
 ## 命令行
 
 ```bash
-sweep scan [--all] [--tight]    # 只扫描，列出会清理什么
+  sweep scan [--all] [--tight] [--rule <规则>]  # 只扫描，列出会清理什么；--rule 可只扫指定规则
 sweep scan --timing             # 各规则扫描耗时
 sweep run [--dry-run] [--tight] # 立即清理
 sweep status                    # 状态

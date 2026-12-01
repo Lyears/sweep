@@ -64,6 +64,8 @@ enum Git {
 
     /// url 自身或其内部是否有被 git 跟踪的文件。
     static func tracking(of url: URL) -> Tracking {
+        // 先沿上级目录做一次轻量 lstat，确认附近确实在 git 仓库里，避免对非 git 项目反复起子进程
+        guard hasGitAncestor(of: url.deletingLastPathComponent()) else { return .untracked }
         let process = Process()
         process.executableURL = URL(fileURLWithPath: "/usr/bin/git")
         process.arguments = ["-C", url.deletingLastPathComponent().path, "ls-files", "--", url.lastPathComponent]
@@ -78,6 +80,16 @@ enum Git {
 
         if process.terminationStatus == 0 { return output.isEmpty ? .untracked : .tracked }
         return errors.contains("not a git repository") ? .untracked : .unknown
+    }
+
+    private static func hasGitAncestor(of directory: URL) -> Bool {
+        var current = directory
+        while true {
+            if FileKind.info(current.appendingPathComponent(".git").path) != nil { return true }
+            let parent = current.deletingLastPathComponent()
+            if parent.path == current.path { return false }
+            current = parent
+        }
     }
 }
 

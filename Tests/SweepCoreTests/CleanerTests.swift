@@ -1,7 +1,8 @@
-import XCTest
+import Foundation
+import Testing
 @testable import SweepCore
 
-final class CleanerTests: XCTestCase {
+@Suite struct CleanerTests {
     private func candidate(_ h: TempHome, _ rel: String, root: String, rule: RuleID = .buildCaches,
                            verdict: Verdict = .delete(reason: "测试"), extra: [String] = [], minDepth: Int = 1) -> Candidate {
         let url = h.path(rel)
@@ -9,7 +10,7 @@ final class CleanerTests: XCTestCase {
                          bytes: Measure.measure(url).bytes, lastActivity: nil, verdict: verdict)
     }
 
-    func testDeletesCandidateAndReportsFreedBytes() {
+    @Test func testDeletesCandidateAndReportsFreedBytes() {
         let h = TempHome()
         h.file("Projects/app/.next/blob.bin", bytes: 80_000)
         let report = Cleaner(env: h.env()).run([candidate(h, "Projects/app/.next", root: "Projects")], dryRun: false)
@@ -20,7 +21,7 @@ final class CleanerTests: XCTestCase {
         XCTAssertEqual(report.errors, [])
     }
 
-    func testDryRunDeletesNothingButReportsWhatItWould() {
+    @Test func testDryRunDeletesNothingButReportsWhatItWould() {
         let h = TempHome()
         h.file("Projects/app/.next/blob.bin", bytes: 80_000)
         let report = Cleaner(env: h.env()).run([candidate(h, "Projects/app/.next", root: "Projects")], dryRun: true)
@@ -29,7 +30,7 @@ final class CleanerTests: XCTestCase {
         XCTAssertEqual(report.deleted.count, 1)
     }
 
-    func testKeepVerdictIsNeverDeleted() {
+    @Test func testKeepVerdictIsNeverDeleted() {
         let h = TempHome()
         h.file("Projects/app/.next/blob.bin")
         let c = candidate(h, "Projects/app/.next", root: "Projects", verdict: .keep(reason: "最近在用"))
@@ -38,7 +39,7 @@ final class CleanerTests: XCTestCase {
         XCTAssertEqual(report.deleted, [])
     }
 
-    func testRefusesCandidateOutsideItsRoot() {
+    @Test func testRefusesCandidateOutsideItsRoot() {
         let h = TempHome()
         h.dir("Projects")
         h.file("Documents/thesis/.next/blob.bin")
@@ -48,7 +49,7 @@ final class CleanerTests: XCTestCase {
         XCTAssertEqual(report.errors.count, 1)
     }
 
-    func testRefusesSymlinkCandidateAndLeavesItsTargetIntact() throws {
+    @Test func testRefusesSymlinkCandidateAndLeavesItsTargetIntact() throws {
         let h = TempHome()
         h.file("Precious/data.bin")
         h.dir("Projects/app")
@@ -61,7 +62,7 @@ final class CleanerTests: XCTestCase {
         XCTAssertEqual(report.errors.count, 1)
     }
 
-    func testRefusesAnythingUnderAMemoryDirectory() {
+    @Test func testRefusesAnythingUnderAMemoryDirectory() {
         let h = TempHome()
         h.file(".claude/projects/-Users-x/memory/MEMORY.md")
         let c = candidate(h, ".claude/projects/-Users-x/memory", root: ".claude/projects", rule: .conversations)
@@ -70,7 +71,7 @@ final class CleanerTests: XCTestCase {
         XCTAssertEqual(report.errors.count, 1)
     }
 
-    func testRefusesTooShallowPackageCachePath() {
+    @Test func testRefusesTooShallowPackageCachePath() {
         let h = TempHome()
         h.file("Library/keep.bin")
         let c = candidate(h, "Library", root: "", rule: .packageCaches, minDepth: 2)
@@ -78,7 +79,7 @@ final class CleanerTests: XCTestCase {
         XCTAssertTrue(h.exists("Library/keep.bin"))
     }
 
-    func testDeletesExtraPathsTogetherWithThePrimary() {
+    @Test func testDeletesExtraPathsTogetherWithThePrimary() {
         let h = TempHome()
         h.file(".claude/projects/p/abc.jsonl")
         h.file(".claude/projects/p/abc/tool-results/a.txt")
@@ -89,7 +90,7 @@ final class CleanerTests: XCTestCase {
         XCTAssertFalse(h.exists(".claude/projects/p/abc"))
     }
 
-    func testDeletesNothingWhenAnExtraPathFailsValidation() {
+    @Test func testDeletesNothingWhenAnExtraPathFailsValidation() {
         let h = TempHome()
         h.file(".claude/projects/p/abc.jsonl")
         h.file("Elsewhere/abc/a.txt")
@@ -101,7 +102,7 @@ final class CleanerTests: XCTestCase {
         XCTAssertEqual(report.deleted, [])
     }
 
-    func testSymlinkInsideDeletedTreeDoesNotTouchItsTarget() throws {
+    @Test func testSymlinkInsideDeletedTreeDoesNotTouchItsTarget() throws {
         let h = TempHome()
         h.file("Precious/data.bin")
         h.file("Projects/app/.next/blob.bin")
@@ -111,7 +112,7 @@ final class CleanerTests: XCTestCase {
         XCTAssertTrue(h.exists("Precious/data.bin"))
     }
 
-    func testPrunesEmptiedSessionDateDirectoriesButNotTheRoot() {
+    @Test func testPrunesEmptiedSessionDateDirectoriesButNotTheRoot() {
         let h = TempHome()
         h.file(".codex/sessions/2026/09/30/rollout-a.jsonl")
         let c = candidate(h, ".codex/sessions/2026/09/30/rollout-a.jsonl", root: ".codex/sessions", rule: .conversations)
@@ -120,7 +121,7 @@ final class CleanerTests: XCTestCase {
         XCTAssertTrue(h.exists(".codex/sessions"))
     }
 
-    func testDoesNotPruneDirectoriesThatStillHaveContent() {
+    @Test func testDoesNotPruneDirectoriesThatStillHaveContent() {
         let h = TempHome()
         h.file(".codex/sessions/2026/09/30/rollout-a.jsonl")
         h.file(".codex/sessions/2026/09/30/rollout-b.jsonl")
@@ -129,14 +130,14 @@ final class CleanerTests: XCTestCase {
         XCTAssertTrue(h.exists(".codex/sessions/2026/09/30/rollout-b.jsonl"))
     }
 
-    func testDoesNotPruneParentsOfBuildCaches() {
+    @Test func testDoesNotPruneParentsOfBuildCaches() {
         let h = TempHome()
         h.file("Projects/app/.next/blob.bin")
         _ = Cleaner(env: h.env()).run([candidate(h, "Projects/app/.next", root: "Projects")], dryRun: false)
         XCTAssertTrue(h.exists("Projects/app"))
     }
 
-    func testAppendsOneLogLinePerDeletion() throws {
+    @Test func testAppendsOneLogLinePerDeletion() throws {
         let h = TempHome()
         h.file("Projects/a/.next/blob.bin")
         h.file("Projects/b/.next/blob.bin")
@@ -149,7 +150,7 @@ final class CleanerTests: XCTestCase {
     }
 }
 
-final class RunnerTests: XCTestCase {
+@Suite struct RunnerTests {
     let rollout = ".codex/sessions/2026/10/01/rollout-2026-10-01T00-00-00-01a130dd-f6c0-71a0-8d0b-2948f138ed6c.jsonl"
 
     /// 一个 9 天没动的 Codex 会话，加一个 9 天没动的 .next 缓存。
@@ -169,7 +170,7 @@ final class RunnerTests: XCTestCase {
         try s.save(to: h.env().stateFile)
     }
 
-    func testScheduledRunWhileNotArmedDeletesNothing() throws {
+    @Test func testScheduledRunWhileNotArmedDeletesNothing() throws {
         let h = stale()
         let outcome = try Runner(env: h.env()).run(mode: .scheduled)
         XCTAssertTrue(h.exists(rollout))
@@ -178,7 +179,7 @@ final class RunnerTests: XCTestCase {
         XCTAssertGreaterThanOrEqual(outcome.pendingBytes, 90_000)
     }
 
-    func testScheduledRunWhenArmedDeletes() throws {
+    @Test func testScheduledRunWhenArmedDeletes() throws {
         let h = stale()
         try arm(h)
         let outcome = try Runner(env: h.env()).run(mode: .scheduled)
@@ -187,19 +188,19 @@ final class RunnerTests: XCTestCase {
         XCTAssertEqual(outcome.report?.deleted.count, 2)
     }
 
-    func testManualRunDeletesEvenWhenNotArmed() throws {
+    @Test func testManualRunDeletesEvenWhenNotArmed() throws {
         let h = stale()
         _ = try Runner(env: h.env()).run(mode: .manual)
         XCTAssertFalse(h.exists(rollout))
     }
 
-    func testManualRunDoesNotArmScheduledRuns() throws {
+    @Test func testManualRunDoesNotArmScheduledRuns() throws {
         let h = stale()
         _ = try Runner(env: h.env()).run(mode: .manual)
         XCTAssertFalse(SweepState.load(from: h.env().stateFile).armed)
     }
 
-    func testDryRunDeletesNothingAndLeavesStateUntouched() throws {
+    @Test func testDryRunDeletesNothingAndLeavesStateUntouched() throws {
         let h = stale()
         let outcome = try Runner(env: h.env()).run(mode: .manual, dryRun: true)
         XCTAssertTrue(h.exists(rollout))
@@ -207,7 +208,7 @@ final class RunnerTests: XCTestCase {
         XCTAssertNil(SweepState.load(from: h.env().stateFile).lastRun)
     }
 
-    func testRunRecordsStateAndAccumulatesTotal() throws {
+    @Test func testRunRecordsStateAndAccumulatesTotal() throws {
         let h = stale()
         try arm(h)
         let first = try Runner(env: h.env()).run(mode: .scheduled)
@@ -224,7 +225,7 @@ final class RunnerTests: XCTestCase {
         XCTAssertTrue(state.armed)
     }
 
-    func testCorruptConfigAbortsBeforeDeletingAnything() throws {
+    @Test func testCorruptConfigAbortsBeforeDeletingAnything() throws {
         let h = stale()
         try arm(h)
         h.file("Library/Application Support/Sweep/config.json", text: "{ broken")
@@ -233,7 +234,7 @@ final class RunnerTests: XCTestCase {
         XCTAssertTrue(h.exists("Projects/app/.next/blob.bin"))
     }
 
-    func testRuleDisabledInConfigFileIsRespected() throws {
+    @Test func testRuleDisabledInConfigFileIsRespected() throws {
         let h = stale()
         try arm(h)
         h.file("Library/Application Support/Sweep/config.json", text: #"{"conversations": {"enabled": false}}"#)
@@ -242,7 +243,7 @@ final class RunnerTests: XCTestCase {
         XCTAssertFalse(h.exists("Projects/app/.next"))
     }
 
-    func testReportsCachesBlockedByARunningProcess() throws {
+    @Test func testReportsCachesBlockedByARunningProcess() throws {
         let h = stale()
         try arm(h)
         let outcome = try Runner(env: h.env(inUse: { _, _ in true })).run(mode: .scheduled)
@@ -250,7 +251,7 @@ final class RunnerTests: XCTestCase {
         XCTAssertEqual(outcome.blocked.map(\.url.lastPathComponent), [".next"])
     }
 
-    func testWorkCopiesAreLeftAloneByRuns() throws {
+    @Test func testWorkCopiesAreLeftAloneByRuns() throws {
         let h = stale()
         try arm(h)
         h.file("Projects/api-worktrees/wt-old/src/main.py")
@@ -261,7 +262,7 @@ final class RunnerTests: XCTestCase {
 }
 
 extension CleanerTests {
-    func testRotatesLogOnceItGrowsPastTheLimit() throws {
+    @Test func testRotatesLogOnceItGrowsPastTheLimit() throws {
         let h = TempHome()
         let env = h.env()
         h.file("Library/Logs/Sweep/sweep.log", bytes: 6 << 20)

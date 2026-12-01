@@ -66,8 +66,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private static let cornerRadius: CGFloat = 26
     private static let gap: CGFloat = 6
 
-    private let model = AppModel()
-    private let initiallyOpen: PanelView.Section?
+    private let model: AppModel
     private let showOnLaunch: Bool
     private var statusItem: NSStatusItem!
     private var panel: NSPanel!
@@ -78,7 +77,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var anchorTop: CGFloat = 0
 
     init(initiallyOpen: PanelView.Section?, showOnLaunch: Bool) {
-        self.initiallyOpen = initiallyOpen
+        self.model = AppModel(initiallyOpen: initiallyOpen)
         self.showOnLaunch = showOnLaunch
     }
 
@@ -116,7 +115,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         panel.isMovable = false
         panel.hidesOnDeactivate = false
 
-        host = NSHostingView(rootView: AnyView(PanelView(open: initiallyOpen).environmentObject(model)))
+        host = NSHostingView(rootView: AnyView(PanelView().environmentObject(model)))
         if #available(macOS 26.0, *) {
             let glass = NSGlassEffectView()
             glass.cornerRadius = Self.cornerRadius
@@ -233,9 +232,9 @@ enum Snapshot {
         let app = NSApplication.shared
         app.setActivationPolicy(.accessory)
 
-        let model = AppModel(live: false)
+        let model = AppModel(live: false, initiallyOpen: open)
         model.confirming = confirming
-        let content = PanelView(open: open)
+        let content = PanelView()
             .environmentObject(model)
             .background(Color(nsColor: .windowBackgroundColor))
         let host = NSHostingView(rootView: content)

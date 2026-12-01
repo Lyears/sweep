@@ -37,23 +37,9 @@ public final class LiveProcessProbe: ProcessProbe {
     }
 
     /// 取不到时返回 nil，调用方应按「在用」处理。
+    /// 直接用 libproc 读取本用户进程表，避免在受限沙箱里调用 setuid 的 /bin/ps 失败。
     static func processList() -> [(pid: pid_t, command: String)]? {
-        let process = Process()
-        process.executableURL = URL(fileURLWithPath: "/bin/ps")
-        process.arguments = ["-axww", "-o", "pid=,command="]
-        let pipe = Pipe()
-        process.standardOutput = pipe
-        process.standardError = FileHandle.nullDevice
-        guard (try? process.run()) != nil else { return nil }
-        let data = pipe.fileHandleForReading.readDataToEndOfFile()
-        process.waitUntilExit()
-        guard process.terminationStatus == 0 else { return nil }
-
-        return String(decoding: data, as: UTF8.self).split(separator: "\n").compactMap { line in
-            let trimmed = line.drop { $0 == " " }
-            guard let space = trimmed.firstIndex(of: " "), let pid = pid_t(trimmed[..<space]) else { return nil }
-            return (pid, String(trimmed[trimmed.index(after: space)...]))
-        }
+        LiveProcessSystem.commandList()
     }
 
     public func isInUse(projectDir: URL, kind: CacheKind) -> Bool {
@@ -101,6 +87,7 @@ extension RuleID {
         case .agentTemp: return "Agent 临时目录"
         case .conversations: return "Codex 对话"
         case .claudeConversations: return "Claude 对话"
+        case .antigravityConversations: return "Antigravity 对话"
         case .packageCaches: return "包与工具缓存"
         case .appCaches: return "应用缓存"
         case .artifacts: return "Agent 产物"
@@ -195,7 +182,7 @@ public struct ScanTotals: Equatable {
 }
 
 /// 界面上的一行分组：同一类的项合在一起显示数量和体积。
-public struct SummaryGroup: Codable, Equatable {
+public struct SummaryGroup: Codable, Equatable, Hashable {
     public var label: String
     public var count: Int
     public var bytes: Int64
@@ -338,18 +325,20 @@ extension RuleID {
                 : "目前只显示体积。打开后，干净、\(Format.number(config.workCopies.idleDays)) 天没动的 git 工作树会被移除，分支保留。"
             return "worktree 和构建副本。\(rule)不是 git 工作树的普通副本永远只展示。"
         case .agentTemp:
-            return "Agent 构建时建的临时目录（~/.cache/bnbot-* 等）。\(idle)没更新时清理。"
+            return "Agent 构建时建的临时目录（~/.cache/bnbot-* 等）和崩溃转储。\(idle)没更新时清理。"
         case .conversations:
             return "Codex 的会话记录。\(Format.number(config.conversations.idleDays)) 天没更新就删除，删除后无法恢复。你在 Codex 里 pin 的、置顶项目里的、用 sweep keep 标记的都不删；已归档的安静 \(idle)就删；子 agent 的会话跟随所属对话。"
         case .claudeConversations:
             return "Claude Code 的会话记录，不含记忆目录。\(Format.number(config.claudeConversations.idleDays)) 天没更新且没有用 sweep keep 标记时删除，删除后无法恢复。"
+        case .antigravityConversations:
+            return "Antigravity（agy）的对话库、brain 产物与标注，不含知识库和全局 scratch 项目。\(Format.number(config.antigravityConversations.idleDays)) 天没更新就删除，删除后无法恢复。正在运行、已置顶、已标星或用 sweep keep 标记的都不删；已归档的安静 \(idle)就删；子 agent 和分支问题跟随所属对话。"
         case .packageCaches:
             return "Yarn、npm、pnpm、bun、uv、pip 的下载缓存和 Docker Scout。合计超过 \(Format.number(config.packageCaches.totalCapGB)) GB 时清空，之后按需重新下载。"
         case .appCaches:
             let kept = config.appCaches.keepAITools ? "系统缓存、浏览器测试内核和 AI 工具的缓存不动" : "系统缓存和浏览器测试内核不动"
             return "~/Library/Caches 里其他应用的缓存。\(idle)没更新时清理；\(kept)。"
         case .artifacts:
-            return "Codex 生成的图片和视频。\(Format.number(config.artifacts.idleDays)) 天没更新时删除，删除后无法恢复。"
+            return "Agent 生成的图片、视频和浏览器录屏。\(Format.number(config.artifacts.idleDays)) 天没更新时删除，删除后无法恢复。"
         case .recordings:
             return "闪电说保存的历史录音。\(Format.number(config.recordings.idleDays)) 天前的删除；转写出来的文字不受影响，只是旧条目不能再回放。"
         case .bigItems:
@@ -417,7 +406,7 @@ public enum ExternalReferences {
         var dirs = ["/opt/homebrew/lib/node_modules", "/usr/local/lib/node_modules", "/opt/homebrew/bin", "/usr/local/bin"]
             .map { URL(fileURLWithPath: $0) }
         dirs += [".bun/install/global/node_modules", ".bun/bin", ".local/bin", "Library/pnpm", ".yarn/bin", ".config/yarn/link",
-                 ".claude/skills", ".codex/skills", ".bnbot/skills"].map(home.appendingPathComponent)
+                 ".claude/skills", ".codex/skills", ".bnbot/skills", ".gemini/config/skills", ".agents/skills"].map(home.appendingPathComponent)
         dirs += children("Library/pnpm/global").map { $0.appendingPathComponent("node_modules") }
         dirs += children(".nvm/versions/node").flatMap { [$0.appendingPathComponent("lib/node_modules"), $0.appendingPathComponent("bin")] }
         return linkTargets(in: dirs) + launchAgentPaths(in: home.appendingPathComponent("Library/LaunchAgents"))

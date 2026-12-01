@@ -117,7 +117,7 @@ enum ProcessSignature {
     ].joined(separator: "|"))
     /// 只是用来套一层的进程：本身不说明什么，看它下面跑的是什么。
     private static let wrappers: Set<String> = ["sh", "bash", "zsh", "dash", "timeout", "gtimeout", "env", "nohup"]
-    private static let agentNames: Set<String> = ["claude", "codex", "gemini", "opencode", "cursor-agent", "aider",
+    private static let agentNames: Set<String> = ["claude", "codex", "gemini", "agy", "opencode", "cursor-agent", "aider",
                                                   "goose", "amp", "droid", "kimi", "qwen", "crush"]
 
     private static func matches(_ re: NSRegularExpression, _ text: String) -> Bool {
@@ -151,9 +151,21 @@ enum ProcessSignature {
         }
     }
 
+    /// Antigravity 会话的 brain 目录：/.gemini/antigravity*/brain/<uuid>/…
+    private static let antigravityBrain = regex(#"/\.gemini/(antigravity(?:-[a-z0-9]+)?)/brain/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})/"#)
+    static func antigravitySessions(in command: String) -> [(rootName: String, session: String)] {
+        antigravityBrain.matches(in: command, range: NSRange(command.startIndex..., in: command)).compactMap { match in
+            guard let root = Range(match.range(at: 1), in: command), let session = Range(match.range(at: 2), in: command)
+            else { return nil }
+            return (String(command[root]), String(command[session]).lowercased())
+        }
+    }
+
     static func isAgent(_ p: ProcessEntry) -> Bool {
         let name = p.name.lowercased()
         if agentNames.contains(name) || name.hasPrefix("grok") { return true }
+        // Antigravity 的 language_server 是所有对话与子工具的宿主进程
+        if name == "language_server", p.executable.contains("/Antigravity.app/") { return true }
         // Claude Code 的可执行文件以版本号命名
         if p.executable.contains("/.local/share/claude/versions/") { return true }
         // node 或 bun 跑起来的 CLI，看脚本名
@@ -255,15 +267,20 @@ public struct ProcessPlanner {
     let now: Date
     /// Claude 会话的记录文件最后更新的时间（参数是项目目录名和会话 id）；没有记录返回 nil。
     let claudeActivity: (String, String) -> Date?
+    /// Antigravity 会话最后更新的时间（参数是根目录名如 antigravity 和会话 id）；没有记录返回 nil。
+    let antigravityActivity: (String, String) -> Date?
 
-    /// Claude Code 会把后台任务放到父进程之外运行，父进程是 launchd 不代表会话已经结束。
+    /// Claude Code / Antigravity 会把后台任务放到父进程之外运行，父进程是 launchd 不代表会话已经结束。
     /// 会话在这么久之内还有动静，它留下的进程就保留。
     static let claudeSessionGrace: TimeInterval = 6 * 3600
 
-    public init(config: Config.Processes, now: Date, claudeActivity: @escaping (String, String) -> Date? = { _, _ in nil }) {
+    public init(config: Config.Processes, now: Date,
+                claudeActivity: @escaping (String, String) -> Date? = { _, _ in nil },
+                antigravityActivity: @escaping (String, String) -> Date? = { _, _ in nil }) {
         self.config = config
         self.now = now
         self.claudeActivity = claudeActivity
+        self.antigravityActivity = antigravityActivity
     }
 
     public func plan(_ snapshot: ProcessSnapshot, watch: ProcessWatch) -> [ProcessCandidate] {
@@ -397,6 +414,12 @@ public struct ProcessPlanner {
                 let ago = String(format: "%.1f", max(0, now.timeIntervalSince(latest)) / 3600)
                 return make(.keep(reason: "所属的 Claude 会话 \(ago) 小时前还有动静"))
             }
+            let agySessions = members.flatMap { ProcessSignature.antigravitySessions(in: $0.command) }
+            let agyLatest = agySessions.compactMap { antigravityActivity($0.rootName, $0.session) }.max()
+            if let agyLatest, now.timeIntervalSince(agyLatest) < Self.claudeSessionGrace {
+                let ago = String(format: "%.1f", max(0, now.timeIntervalSince(agyLatest)) / 3600)
+                return make(.keep(reason: "所属的 Antigravity 会话 \(ago) 小时前还有动静"))
+            }
         }
         let memory = members.reduce(Int64(0)) { $0 + $1.memory }
         if rule == .devServers, config.devServerMemoryCapGB > 0, Double(memory) > config.devServerMemoryCapGB * Format.gigabyte,
@@ -474,10 +497,24 @@ public struct ProcessReaper {
         watch.observe(snapshot, now: env.now)
         try? watch.save(to: env.processesFile)
         let projects = env.home.appendingPathComponent(".claude/projects")
-        let planner = ProcessPlanner(config: config, now: env.now) { project, session in
-            let transcript = projects.appendingPathComponent(project).appendingPathComponent("\(session).jsonl")
-            return FileKind.info(transcript.path).map { Date(timeIntervalSince1970: $0.mtime) }
-        }
+        let gemini = env.home.appendingPathComponent(".gemini")
+        let planner = ProcessPlanner(
+            config: config,
+            now: env.now,
+            claudeActivity: { project, session in
+                let transcript = projects.appendingPathComponent(project).appendingPathComponent("\(session).jsonl")
+                return FileKind.info(transcript.path).map { Date(timeIntervalSince1970: $0.mtime) }
+            },
+            antigravityActivity: { rootName, session in
+                let root = gemini.appendingPathComponent(rootName)
+                let candidates = [
+                    root.appendingPathComponent("conversations/\(session).db"),
+                    root.appendingPathComponent("conversations/\(session).db-wal"),
+                    root.appendingPathComponent("brain/\(session)/.system_generated/logs/transcript.jsonl"),
+                ]
+                return candidates.compactMap { FileKind.info($0.path)?.mtime }.max().map { Date(timeIntervalSince1970: $0) }
+            }
+        )
         result.candidates = planner.plan(snapshot, watch: watch)
 
         let targets = result.candidates.filter(\.isEnd)

@@ -1,7 +1,8 @@
-import XCTest
+import Foundation
+import Testing
 @testable import SweepCore
 
-final class StorageReportTests: XCTestCase {
+@Suite struct StorageReportTests {
     private let gb = Int64(1_000_000_000)
 
     private func home() -> TempHome {
@@ -25,7 +26,7 @@ final class StorageReportTests: XCTestCase {
 
     private func area(_ r: StorageReport, _ id: String) -> StorageArea { r.areas.first { $0.id == id }! }
 
-    func testEveryPartOfTheHomeFolderLandsInExactlyOneArea() {
+    @Test func testEveryPartOfTheHomeFolderLandsInExactlyOneArea() {
         let h = home()
         let r = report(h)
         XCTAssertGreaterThanOrEqual(area(r, "projects").bytes, 500_000)
@@ -39,7 +40,7 @@ final class StorageReportTests: XCTestCase {
     }
 
     /// 读不到的部分 = 已用空间 − 能量到的各块。系统卷单独算。
-    func testWhatCannotBeMeasuredIsShownAsProtected() {
+    @Test func testWhatCannotBeMeasuredIsShownAsProtected() {
         let h = home()
         let r = report(h)
         let measured = r.areas.filter { $0.id != "protected" && $0.id != "system" }.reduce(Int64(0)) { $0 + $1.bytes }
@@ -48,7 +49,7 @@ final class StorageReportTests: XCTestCase {
         XCTAssertEqual(r.used, 10_000_000 + 10_000)
     }
 
-    func testCleanableSpaceIsAttributedToTheAreaThatHoldsIt() {
+    @Test func testCleanableSpaceIsAttributedToTheAreaThatHoldsIt() {
         let h = home()
         let next = Candidate(rule: .buildCaches, url: h.path("Projects/app/.next"), root: h.path("Projects"),
                              bytes: 200_000, lastActivity: nil, verdict: .delete(reason: "x"))
@@ -60,7 +61,7 @@ final class StorageReportTests: XCTestCase {
     }
 
     /// 工作树整个可删时，里面的依赖、缓存不能再算一遍。
-    func testNestedCleanableItemsAreNotCountedTwice() {
+    @Test func testNestedCleanableItemsAreNotCountedTwice() {
         let h = home()
         let outer = Candidate(rule: .workCopies, url: h.path("Projects/app"), root: h.path("Projects"),
                               bytes: 500_000, lastActivity: nil, verdict: .delete(reason: "x"))
@@ -69,14 +70,14 @@ final class StorageReportTests: XCTestCase {
         XCTAssertEqual(area(report(h, candidates: [outer, inner]), "projects").cleanable, 500_000)
     }
 
-    func testEachAreaListsItsLargestEntries() {
+    @Test func testEachAreaListsItsLargestEntries() {
         let h = home()
         let projects = area(report(h), "projects")
         XCTAssertEqual(projects.largest.first?.path, h.path("Projects/app").path)
         XCTAssertTrue(projects.note.count > 10)
     }
 
-    func testRoundTripsThroughFile() throws {
+    @Test func testRoundTripsThroughFile() throws {
         let h = home()
         var r = report(h)
         r.date = r.date.wholeSeconds
@@ -85,8 +86,8 @@ final class StorageReportTests: XCTestCase {
     }
 }
 
-final class VolumeUsageTests: XCTestCase {
-    func testReadsVolumeSizesFromDiskutilOutput() throws {
+@Suite struct VolumeUsageTests {
+    @Test func testReadsVolumeSizesFromDiskutilOutput() throws {
         let plist = """
         <?xml version="1.0" encoding="UTF-8"?>
         <plist version="1.0"><dict><key>Containers</key><array><dict>
@@ -108,14 +109,14 @@ final class VolumeUsageTests: XCTestCase {
         XCTAssertEqual(usage.vm, 10_700_000_000)
     }
 
-    func testRejectsOutputWithoutADataVolume() {
+    @Test func testRejectsOutputWithoutADataVolume() {
         XCTAssertNil(VolumeUsage.parse(Data("<plist><dict/></plist>".utf8)))
     }
 }
 
 extension StorageReportTests {
     /// 临时目录不属于「系统、不能删」：里面多是应用和 agent 留下的临时文件。单独成一块。
-    func testTemporaryFilesAreTheirOwnAreaNotPartOfTheSystem() {
+    @Test func testTemporaryFilesAreTheirOwnAreaNotPartOfTheSystem() {
         let h = home()
         h.file("tmp/X/com.google.Chrome.code_sign_clone/code_sign_clone.abc/Chrome", bytes: 90_000)
         h.file("tmp/T/installer/setup.pkg", bytes: 40_000)

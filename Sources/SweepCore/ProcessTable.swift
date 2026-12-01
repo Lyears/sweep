@@ -26,6 +26,28 @@ public struct LiveProcessSystem: ProcessSystem {
         return sysctl(&mib, 2, &value, &size, nil, 0) == 0 && value > 0 ? Int(value) : 1 << 20
     }()
 
+    /// 只取本用户进程的 pid 和命令行（供缓存占用检测使用），不调用 setuid 的 /bin/ps。
+    static func commandList() -> [(pid: pid_t, command: String)]? {
+        let count = proc_listallpids(nil, 0)
+        guard count > 0 else { return nil }
+        var pids = [pid_t](repeating: 0, count: Int(count) + 64)
+        let listed = proc_listallpids(&pids, Int32(pids.count * MemoryLayout<pid_t>.size))
+        guard listed > 0 else { return nil }
+
+        let uid = getuid()
+        var buffer = [UInt8](repeating: 0, count: Self.argumentLimit)
+        var out: [(pid: pid_t, command: String)] = []
+        out.reserveCapacity(Int(listed))
+        for pid in pids.prefix(Int(listed)) where pid > 0 {
+            guard let info = Self.bsdInfo(pid), info.pbi_uid == uid else { continue }
+            if let (executable, arguments) = Self.arguments(pid, buffer: &buffer) {
+                let command = arguments.isEmpty ? executable : arguments.joined(separator: " ")
+                if !command.isEmpty { out.append((pid, command)) }
+            }
+        }
+        return out
+    }
+
     public func snapshot() -> ProcessSnapshot? {
         let count = proc_listallpids(nil, 0)
         guard count > 0 else { return nil }

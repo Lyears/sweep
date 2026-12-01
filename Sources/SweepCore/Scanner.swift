@@ -43,6 +43,7 @@ public struct Scanner {
         case .agentTemp: return agentTemp()
         case .conversations: return conversations()
         case .claudeConversations: return claudeConversations()
+        case .antigravityConversations: return antigravityConversations()
         case .packageCaches: return packageCaches()
         case .appCaches: return appCaches()
         case .artifacts: return artifacts()
@@ -172,6 +173,9 @@ public struct Scanner {
             guard info.kind == .directory else {
                 if info.kind == .file, Self.isBunBuildName(name) {
                     out.caches.append(CacheMatch(url: URL(fileURLWithPath: path), kind: .bunBuild, projectDir: dirURL, root: root))
+                } else if info.kind == .file, name == ".git", let gitDir = gitdirFromFile(path, in: dir) {
+                    // git 工作树的 .git 是指向真实 gitdir 的文本文件，提交/切分支更新的是那里的 index 和 HEAD
+                    latest = max(latest, info.mtime, gitLatest(gitDir))
                 } else {
                     latest = max(latest, info.mtime)
                 }
@@ -242,6 +246,17 @@ public struct Scanner {
         ["", "/index", "/HEAD", "/logs/HEAD", "/FETCH_HEAD", "/ORIG_HEAD"]
             .compactMap { FileKind.info(gitDir + $0)?.mtime }
             .max() ?? 0
+    }
+
+    /// 解析工作树 `.git` 文件里的 `gitdir: <路径>`，相对路径按所在目录展开。
+    private func gitdirFromFile(_ path: String, in dir: String) -> String? {
+        guard let text = try? String(contentsOfFile: path, encoding: .utf8) else { return nil }
+        let line = text.split(separator: "\n", maxSplits: 1).first?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        guard line.hasPrefix("gitdir:") else { return nil }
+        let target = line.dropFirst("gitdir:".count).trimmingCharacters(in: .whitespaces)
+        guard !target.isEmpty else { return nil }
+        if target.hasPrefix("/") { return target }
+        return URL(fileURLWithPath: dir).appendingPathComponent(target).standardizedFileURL.path
     }
 
     // MARK: - 构建缓存
@@ -568,6 +583,271 @@ public struct Scanner {
         let bucket = Self.ageBucket(idle)
         guard idle >= config.claudeConversations.idleDays else { return (.keep(reason: "最近有更新"), bucket) }
         return unlessMarked(.delete(reason: idleReason(idle)), bucket, file: file, sessionID: sessionID, pins: pins)
+    }
+
+    // MARK: - Antigravity（agy）对话
+
+    private struct AntigravitySession {
+        let id: String
+        let root: URL
+        let primary: URL
+        let extras: [URL]
+        let transcripts: [URL]
+        let bytes: Int64
+        let latest: Date?
+        let unreadable: Bool
+        let archivedInDir: Bool
+    }
+
+    /// Antigravity 对话按 UUID 分布在 conversations/、conversations_archive/、brain/、annotations/、implicit/。
+    /// 只认 UUID 形态的文件和目录名，绝不碰 knowledge/、全局 scratch/、builtin/、config 等。
+    private func antigravityConversations() -> [Candidate] {
+        let loadedPins = try? pins.all()
+        var seenRoots: Set<String> = []
+        var out: [Candidate] = []
+        for root in config.antigravityConversations.roots.map(env.expand) {
+            let key = Self.plainPath(root)
+            guard seenRoots.insert(key).inserted, FileKind.of(root) == .directory else { continue }
+            out += antigravitySessions(root: root, pins: loadedPins)
+        }
+        return byPath(out)
+    }
+
+    private func antigravitySessions(root: URL, pins loadedPins: [Pin]?) -> [Candidate] {
+        let fm = FileManager.default
+        struct Bucket {
+            var conversationFiles: [URL] = []
+            var walSidecars: [URL] = []
+            var brain: URL?
+            var annotation: URL?
+            var implicit: URL?
+            var archivedInDir = false
+        }
+        var buckets: [String: Bucket] = [:]
+
+        func collectConversationDir(_ rel: String, archived: Bool) {
+            let dir = root.appendingPathComponent(rel)
+            for name in (try? fm.contentsOfDirectory(atPath: dir.path)) ?? [] where !name.hasPrefix(".") {
+                let url = dir.appendingPathComponent(name)
+                guard FileKind.of(url) == .file else { continue }
+                let (id, isSidecar): (String?, Bool) = {
+                    if name.hasSuffix(".db-wal") { return (String(name.dropLast(".db-wal".count)), true) }
+                    if name.hasSuffix(".db-shm") { return (String(name.dropLast(".db-shm".count)), true) }
+                    if name.hasSuffix(".db") { return (String(name.dropLast(".db".count)), false) }
+                    if name.hasSuffix(".pb") { return (String(name.dropLast(".pb".count)), false) }
+                    return (nil, false)
+                }()
+                guard let id, UUID(uuidString: id) != nil else { continue }
+                let key = id.lowercased()
+                if isSidecar {
+                    buckets[key, default: Bucket()].walSidecars.append(url)
+                } else {
+                    buckets[key, default: Bucket()].conversationFiles.append(url)
+                }
+                if archived { buckets[key, default: Bucket()].archivedInDir = true }
+            }
+        }
+
+        collectConversationDir("conversations", archived: false)
+        collectConversationDir("conversations_archive", archived: true)
+
+        let brainDir = root.appendingPathComponent("brain")
+        for name in (try? fm.contentsOfDirectory(atPath: brainDir.path)) ?? [] where UUID(uuidString: name) != nil {
+            let url = brainDir.appendingPathComponent(name)
+            if FileKind.of(url) == .directory {
+                buckets[name.lowercased(), default: Bucket()].brain = url
+            }
+        }
+
+        let annotationsDir = root.appendingPathComponent("annotations")
+        for name in (try? fm.contentsOfDirectory(atPath: annotationsDir.path)) ?? [] where name.hasSuffix(".pbtxt") {
+            let id = String(name.dropLast(".pbtxt".count))
+            guard UUID(uuidString: id) != nil else { continue }
+            let url = annotationsDir.appendingPathComponent(name)
+            if FileKind.of(url) == .file {
+                buckets[id.lowercased(), default: Bucket()].annotation = url
+            }
+        }
+
+        let implicitDir = root.appendingPathComponent("implicit")
+        for name in (try? fm.contentsOfDirectory(atPath: implicitDir.path)) ?? [] where name.hasSuffix(".pb") {
+            let id = String(name.dropLast(".pb".count))
+            guard UUID(uuidString: id) != nil else { continue }
+            let url = implicitDir.appendingPathComponent(name)
+            if FileKind.of(url) == .file {
+                buckets[id.lowercased(), default: Bucket()].implicit = url
+            }
+        }
+
+        guard !buckets.isEmpty else { return [] }
+
+        // 读不懂 Antigravity 的索引库就无法确认哪些对话正在运行或归档，这时一条都不删
+        let index = try? AntigravityIndex.load(antigravityHome: root)
+
+        let sessions = buckets.keys.sorted().parallelMap { id -> AntigravitySession in
+            let b = buckets[id]!
+            let sortedMain = b.conversationFiles.sorted { $0.path < $1.path }
+            let sortedSidecars = b.walSidecars.sorted { $0.path < $1.path }
+            var all: [URL] = sortedMain + sortedSidecars
+            if let brain = b.brain { all.append(brain) }
+            if let annotation = b.annotation { all.append(annotation) }
+            if let implicit = b.implicit { all.append(implicit) }
+
+            var bytes: Int64 = 0
+            var dates: [Date] = []
+            var unreadable = false
+            let hasPrimaryContent = !sortedMain.isEmpty || b.brain != nil || b.annotation != nil || b.implicit != nil
+            for url in all {
+                let m = Measure.measure(url)
+                bytes += m.bytes
+                if m.unreadable { unreadable = true }
+                // SQLite 只读打开就会生成 .db-shm 和 0 字节的 .db-wal，它们的时间戳不算对话改动；
+                // 非空 .db-wal 才说明有真实写入。
+                let name = url.lastPathComponent
+                let ignoreMtime = hasPrimaryContent && (name.hasSuffix(".db-shm") || (name.hasSuffix(".db-wal") && m.bytes == 0))
+                if !ignoreMtime, let latest = m.latest { dates.append(latest) }
+            }
+            if let conv = index?.byID[id] {
+                if let t = conv.lastModifiedAt { dates.append(t) }
+                if let t = conv.lastUserInputAt { dates.append(t) }
+            }
+            if let view = index?.annotations[id]?.lastUserViewAt { dates.append(view) }
+
+            var transcripts: [URL] = []
+            if let brain = b.brain {
+                let logs = brain.appendingPathComponent(".system_generated/logs")
+                for filename in ["transcript.jsonl", "transcript_full.jsonl"] {
+                    let t = logs.appendingPathComponent(filename)
+                    if FileKind.of(t) == .file { transcripts.append(t) }
+                }
+            }
+
+            let primary = all[0]
+            let extras = Array(all.dropFirst())
+            return AntigravitySession(
+                id: id, root: root, primary: primary, extras: extras, transcripts: transcripts,
+                bytes: bytes, latest: dates.max(), unreadable: unreadable, archivedInDir: b.archivedInDir
+            )
+        }
+
+        func candidate(_ s: AntigravitySession, _ verdict: Verdict, _ category: String) -> Candidate {
+            Candidate(rule: .antigravityConversations, url: s.primary, extraURLs: s.extras, root: s.root, minDepth: 2,
+                      bytes: s.bytes, lastActivity: s.latest, verdict: verdict, category: category)
+        }
+
+        guard let index else {
+            return sessions.map {
+                candidate($0, .keep(reason: "读不懂 Antigravity 的状态，暂不删除"), "无法判断")
+            }
+        }
+
+        let marks = loadedPins.map { bindAntigravityMarks($0, to: sessions) }
+
+        let judged = sessions.filter { !index.isSubagent($0.id) }.parallelMap { s -> (AntigravitySession, Verdict, String) in
+            let (verdict, category) = antigravityVerdict(s, index: index, pins: marks)
+            return (s, verdict, category)
+        }
+        var verdictOf: [String: Verdict] = [:]
+        for (s, verdict, _) in judged { verdictOf[s.id] = verdict }
+        var out = judged.map { candidate($0.0, $0.1, $0.2) }
+
+        // 子 agent 和分支问题（side question）跟随所属根对话：根对话保留它就保留，根对话可清理它也可清理
+        for s in sessions where index.isSubagent(s.id) {
+            if s.unreadable || index.unreadableAnnotations.contains(s.id) {
+                out.append(candidate(s, .keep(reason: "无法完整读取"), "无法判断"))
+            } else if index.isRunning(s.id) {
+                out.append(candidate(s, .keep(reason: "正在运行"), "正在运行"))
+            } else if index.isPinned(s.id) {
+                out.append(candidate(s, .keep(reason: "Antigravity 里置顶的"), "Antigravity 里置顶的"))
+            } else if index.isStarred(s.id) {
+                out.append(candidate(s, .keep(reason: "Antigravity 里标星的"), "Antigravity 里标星的"))
+            } else if let owner = index.rootConversation(of: s.id), let ownerVerdict = verdictOf[owner] {
+                if case .delete = ownerVerdict {
+                    let (v, cat) = unlessAntigravityMarked(.delete(reason: "子 agent 的会话，所属对话已可清理"), "子 agent 的会话", session: s, pins: marks)
+                    out.append(candidate(s, v, cat))
+                } else {
+                    out.append(candidate(s, .keep(reason: "所属对话保留"), "子 agent（所属对话保留）"))
+                }
+            } else if let latest = s.latest, idleDays(latest) >= config.antigravityConversations.idleDays {
+                let (v, cat) = unlessAntigravityMarked(.delete(reason: "子 agent 的会话，\(idleReason(idleDays(latest)))"), "子 agent 的会话", session: s, pins: marks)
+                out.append(candidate(s, v, cat))
+            } else {
+                out.append(candidate(s, .keep(reason: "最近有更新"), "子 agent（最近有更新）"))
+            }
+        }
+        return out
+    }
+
+    private func bindAntigravityMarks(_ loaded: [Pin], to sessions: [AntigravitySession]) -> [Pin] {
+        let unbound = loaded.filter { $0.sessionID == nil }
+        guard let earliest = unbound.map(\.createdAt).min() else { return loaded }
+        let tokens = Set(unbound.map(\.token))
+
+        let found = sessions.filter { !$0.transcripts.isEmpty && ($0.latest ?? .distantPast) >= earliest }
+            .parallelMap { s -> (String, Set<String>) in
+                var hits: Set<String> = []
+                for transcript in s.transcripts {
+                    hits.formUnion(TokenScanner.tokens(in: transcript).intersection(tokens))
+                }
+                return (s.id, hits)
+            }
+        var sessionIDs: [String: String] = [:]
+        for (id, hits) in found { for token in hits { sessionIDs[token] = id } }
+        guard !sessionIDs.isEmpty else { return loaded }
+
+        try? pins.bind(sessionIDs)
+        return loaded.map { pin in
+            var pin = pin
+            if pin.sessionID == nil, let id = sessionIDs[pin.token] { pin.sessionID = id }
+            return pin
+        }
+    }
+
+    private func unlessAntigravityMarked(_ verdict: Verdict, _ category: String, session: AntigravitySession, pins: [Pin]?) -> (Verdict, String) {
+        guard case .delete = verdict else { return (verdict, category) }
+        guard let pins else { return (.keep(reason: "标记名单读取失败，暂不删除"), "无法判断") }
+        if let pin = pins.first(where: { $0.sessionID?.lowercased() == session.id }) {
+            return (.keep(reason: "已标记：\(pin.label)"), "已标记")
+        }
+        for transcript in session.transcripts {
+            if let pin = PinStore.match(pins: pins, file: transcript, sessionID: session.id) {
+                return (.keep(reason: "已标记：\(pin.label)"), "已标记")
+            }
+        }
+        return (verdict, category)
+    }
+
+    private func antigravityVerdict(_ s: AntigravitySession, index: AntigravityIndex, pins: [Pin]?) -> (Verdict, String) {
+        if s.unreadable || index.unreadableAnnotations.contains(s.id) {
+            return (.keep(reason: "无法完整读取"), "无法判断")
+        }
+        if index.isRunning(s.id) {
+            return (.keep(reason: "正在运行"), "正在运行")
+        }
+        if index.isPinned(s.id) {
+            return (.keep(reason: "Antigravity 里置顶的"), "Antigravity 里置顶的")
+        }
+        if index.isStarred(s.id) {
+            return (.keep(reason: "Antigravity 里标星的"), "Antigravity 里标星的")
+        }
+        guard let latest = s.latest else { return (.keep(reason: "无法读取"), "无法判断") }
+        let idle = idleDays(latest)
+        let bucket = Self.ageBucket(idle)
+
+        let archived = s.archivedInDir || index.isArchived(s.id)
+        let preliminary: (Verdict, String)
+        if archived {
+            guard idle >= config.idleDays else { return (.keep(reason: "已归档，但最近还有更新"), bucket) }
+            preliminary = (.delete(reason: "已归档，\(idleReason(idle))"), "已归档")
+        } else {
+            guard idle >= config.antigravityConversations.idleDays else { return (.keep(reason: "最近有更新"), bucket) }
+            if index.hasDatabase, index.byID[s.id] == nil {
+                preliminary = (.delete(reason: "Antigravity 里没有这条对话的记录，\(idleReason(idle))"), "Antigravity 里没有记录")
+            } else {
+                preliminary = (.delete(reason: idleReason(idle)), bucket)
+            }
+        }
+        return unlessAntigravityMarked(preliminary.0, preliminary.1, session: s, pins: pins)
     }
 
     // MARK: - 包与工具缓存

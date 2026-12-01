@@ -4,7 +4,7 @@ import SweepCore
 let usage = """
 sweep — 定时清理构建缓存、依赖、应用缓存和 agent 对话
 
-  sweep scan [--all] [--tight]    只扫描，列出会清理什么（不删除）
+  sweep scan [--all] [--tight] [--rule <规则>]  只扫描，列出会清理什么（不删除）
   sweep run [--dry-run] [--tight] 立即清理；--tight 按空间不足时的收紧规则
   sweep run --scheduled           定时任务入口，自行判断是否该清理
   sweep keep <标签>               标记当前 agent 对话，不被清理
@@ -34,22 +34,42 @@ func stamp(_ date: Date) -> String {
     return f.string(from: date)
 }
 
+func parseRules(from args: [String]) -> Set<RuleID>? {
+    var selected: Set<RuleID> = []
+    var i = 1
+    while i < args.count {
+        if args[i] == "--rule" {
+            guard i + 1 < args.count else { fail("用法：--rule <规则名>，可选：\(RuleID.allCases.map(\.rawValue).joined(separator: ", "))") }
+            guard let id = RuleID(rawValue: args[i + 1]) else {
+                fail("未知规则「\(args[i + 1])」。可选：\(RuleID.allCases.map(\.rawValue).joined(separator: ", "))")
+            }
+            selected.insert(id)
+            i += 2
+        } else {
+            i += 1
+        }
+    }
+    return selected.isEmpty ? nil : selected
+}
+
 func scan() throws {
     let config = try Config.load(from: env.configFile)
     let tight = args.contains("--tight")
+    let filterRules = parseRules(from: args)
     // 关着的规则也量出来（只展示，不会清理），这样菜单栏面板每一行都有真实数据
     let scanner = Scanner(config: config, env: env, pins: pins, tight: tight, includeDisabled: true)
     if args.contains("--timing") {
-        for rule in RuleID.allCases {
+        let targets = filterRules.map { set in RuleID.allCases.filter { set.contains($0) } } ?? RuleID.allCases
+        for rule in targets {
             let start = Date()
             let count = scanner.scan(rules: [rule]).count
             print(String(format: "%6.1fs  %@（%d 项）", Date().timeIntervalSince(start), rule.title, count))
         }
         return
     }
-    let candidates = scanner.scan()
-    // 存一份摘要和完整清单，菜单栏 app 会直接读取（收紧模式的预览不存，以免误导）
-    if !tight {
+    let candidates = filterRules.map { scanner.scan(rules: $0) } ?? scanner.scan()
+    // 存一份摘要和完整清单，菜单栏 app 会直接读取（收紧模式或单规则过滤不覆盖全量缓存）
+    if !tight && filterRules == nil {
         try? ScanSummary.make(from: candidates, date: env.now).save(to: env.scanFile)
         try? ReportText.scan(candidates, limitPerRule: nil, disabled: config.disabledRules)
             .write(to: env.previewFile, atomically: true, encoding: .utf8)
@@ -141,10 +161,12 @@ func keep() throws {
     if label.isEmpty { label = "未命名 \(stamp(env.now))" }
 
     let vars = ProcessInfo.processInfo.environment
-    let sessionID = vars["CLAUDE_CODE_SESSION_ID"]
+    let sessionID = vars["CLAUDE_CODE_SESSION_ID"] ?? vars["ANTIGRAVITY_CONVERSATION_ID"]
     let agent: String?
-    if sessionID != nil || vars["CLAUDECODE"] != nil {
+    if vars["CLAUDE_CODE_SESSION_ID"] != nil || vars["CLAUDECODE"] != nil {
         agent = "claude"
+    } else if vars["ANTIGRAVITY_CONVERSATION_ID"] != nil || vars["ANTIGRAVITY_AGENT"] != nil {
+        agent = "antigravity"
     } else if vars.keys.contains(where: { $0.hasPrefix("CODEX_") }) {
         agent = "codex"
     } else {
@@ -178,8 +200,12 @@ func listPins() throws {
 
 func status() throws {
     let state = SweepState.load(from: env.stateFile)
+    let config = try? Config.load(from: env.configFile)
     let disk = Disk.usage(at: env.home)
     print("自动清理：\(state.armed ? "已开启" : "未开启（等待首次确认）")")
+    if let config {
+        print("闲置进程：\(config.processes.enabled ? "已开启" : "未开启（sweep procs on 开启）")")
+    }
     if let last = state.lastRun {
         print("上次清理：\(stamp(last))，\(state.lastDeletedCount) 项，回收 \(Format.bytes(state.lastFreedBytes))"
               + (state.lastErrorCount > 0 ? "，\(state.lastErrorCount) 项失败" : ""))

@@ -3,6 +3,15 @@ import ServiceManagement
 import SweepCore
 import SwiftUI
 
+/// 面板里可以展开的区块。同一时间只展开一个。
+enum PanelSection: Hashable {
+    case rule(RuleID)
+    case storage
+    case pins
+    case history
+    case settings
+}
+
 @MainActor
 final class AppModel: ObservableObject {
     enum Busy {
@@ -31,11 +40,14 @@ final class AppModel: ObservableObject {
     @Published var setupNotice: String?
     /// 面板内容的高度，外壳据此调整窗口大小。
     @Published var panelHeight: CGFloat = 0
+    /// 当前展开的区块（放在 AppModel 上，避免 PanelView 依赖需要完整 Xcode 才能展开的 @State 宏）。
+    @Published var openSection: PanelSection?
 
     private var timer: Timer?
 
     /// live 为 false 时不注册登录项、不启动定时器（用于离屏渲染界面截图）。
-    init(live: Bool = true) {
+    init(live: Bool = true, initiallyOpen: PanelSection? = nil) {
+        openSection = initiallyOpen
         summary = ScanSummary.load(from: Env.live().scanFile)
         storage = StorageReport.load(from: Env.live().storageFile)
         refresh()
@@ -194,6 +206,7 @@ final class AppModel: ObservableObject {
         case .agentTemp: config.agentTemp.enabled = on
         case .conversations: config.conversations.enabled = on
         case .claudeConversations: config.claudeConversations.enabled = on
+        case .antigravityConversations: config.antigravityConversations.enabled = on
         case .packageCaches: config.packageCaches.enabled = on
         case .appCaches: config.appCaches.enabled = on
         case .artifacts: config.artifacts.enabled = on

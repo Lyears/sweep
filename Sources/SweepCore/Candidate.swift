@@ -8,6 +8,7 @@ public enum RuleID: String, Codable, CaseIterable {
     /// Codex 的对话。沿用最初的名字，配置文件里的键不用迁移。
     case conversations
     case claudeConversations
+    case antigravityConversations
     case packageCaches
     case appCaches
     case artifacts

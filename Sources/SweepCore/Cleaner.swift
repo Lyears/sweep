@@ -47,10 +47,12 @@ public struct Cleaner {
             }
 
             if !dryRun {
+                var removedPaths: [String] = []
                 var failure: String?
                 for url in targets {
                     do {
                         try fm.removeItem(at: url)
+                        removedPaths.append(url.path)
                     } catch {
                         failure = "\(url.path)：\(error.localizedDescription)"
                         break
@@ -58,7 +60,8 @@ public struct Cleaner {
                 }
                 if let failure {
                     report.errors.append(failure)
-                    appendLog(logLine("ERROR", candidate, failure))
+                    let partial = removedPaths.isEmpty ? "" : "（此前已删除 \(removedPaths.count) 个关联项）"
+                    appendLog(logLine("ERROR", candidate, failure + partial))
                     continue
                 }
                 if Self.prunedRules.contains(candidate.rule) {
@@ -72,7 +75,8 @@ public struct Cleaner {
 
             let item = DeletedItem(rule: candidate.rule, path: candidate.url.path, bytes: candidate.bytes, reason: reason)
             report.deleted.append(item)
-            appendLog(logLine(dryRun ? "DRYRUN" : "DELETE", candidate, reason))
+            let extras = candidate.extraURLs.isEmpty ? "" : "（含 \(candidate.extraURLs.count) 个关联项）"
+            appendLog(logLine(dryRun ? "DRYRUN" : "DELETE", candidate, reason + extras))
             progress?(item)
         }
         return report

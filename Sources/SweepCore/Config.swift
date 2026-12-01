@@ -40,7 +40,11 @@ public struct Config: Codable, Equatable {
     }
 
     public struct AgentTemp: Codable, Equatable {
-        public static let builtinGlobs = ["~/.cache/bnbot-*", "~/Library/Caches/bnbot-*"]
+        public static let builtinGlobs = [
+            "~/.cache/bnbot-*",
+            "~/Library/Caches/bnbot-*",
+            "~/.gemini/antigravity/crashes/*",
+        ]
         public var enabled = true
         public var extraGlobs: [String] = []
         public var globs: [String] { Self.builtinGlobs + extraGlobs }
@@ -82,6 +86,27 @@ public struct Config: Codable, Equatable {
             enabled = try c.value(.enabled, default: true)
             idleDays = try c.value(.idleDays, default: 7)
             extraClaudeRoots = try c.value(.extraClaudeRoots, default: [])
+        }
+    }
+
+    /// Antigravity（agy）的对话：conversations/、brain/、annotations/ 里按 UUID 归属的文件和目录。
+    public struct AntigravityConversations: Codable, Equatable {
+        public static let builtinRoots = [
+            "~/.gemini/antigravity",
+            "~/.gemini/antigravity-ide",
+            "~/.gemini/antigravity-cli",
+        ]
+        public var enabled = true
+        /// 多少天没更新就删除。归档过的对话不看这个值，安静 `idleDays` 天即删。
+        public var idleDays: Double = 7
+        public var extraRoots: [String] = []
+        public var roots: [String] { Self.builtinRoots + extraRoots }
+        public init() {}
+        public init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            enabled = try c.value(.enabled, default: true)
+            idleDays = try c.value(.idleDays, default: 7)
+            extraRoots = try c.value(.extraRoots, default: [])
         }
     }
 
@@ -142,6 +167,7 @@ public struct Config: Codable, Equatable {
             "opencode", "kimi", "bloop", "codewhisperer", "ccswitch", "superwhisper", "wispr", "dayflow", "comet",
             "doubao", "copilot", "perplexity", "ollama", "lmstudio", "huggingface", "qoder", "grok", "minimax",
             "deepseek", "zoe-desktop", "neo-cli", "beads", "com.meta.endo", "conversationcache",
+            "antigravity", "agy",
         ]
         public var enabled = true
         /// 保留 AI 工具和 agent 的缓存，只清其他应用的。
@@ -159,7 +185,11 @@ public struct Config: Codable, Equatable {
     }
 
     public struct Artifacts: Codable, Equatable {
-        public static let builtinPaths = ["~/.codex/visualizations", "~/.codex/generated_images"]
+        public static let builtinPaths = [
+            "~/.codex/visualizations",
+            "~/.codex/generated_images",
+            "~/.gemini/antigravity/browser_recordings",
+        ]
         public var enabled = false
         public var idleDays: Double = 30
         public var extraPaths: [String] = []
@@ -255,6 +285,7 @@ public struct Config: Codable, Equatable {
             ("~/Library/Containers/com.docker.docker/Data/vms/0/data/Docker.raw", "Docker 的虚拟磁盘。要在 Docker 里清理悬空镜像和构建缓存，直接删会丢掉容器和数据卷"),
             ("~/Library/Application Support/Claude/vm_bundles", "Claude 桌面版本地 agent 模式的虚拟机镜像。不用这个功能可以手动删，下次使用会重新下载"),
             ("~/.codex/thread_history_1.sqlite", "Codex 的对话内容索引。由 Codex 自己维护，不能手工删"),
+            ("~/.gemini/antigravity/conversation_summaries.db", "Antigravity 的对话摘要与全文索引库。由 Antigravity 自己维护，不能手工删"),
             ("~/Library/Application Support/BNBot/CodexAppServer/logs_2.sqlite", "BNBot 内嵌 Codex 的调试日志。退出 BNBot 后可以删，会自动重建"),
         ]
     }
@@ -275,6 +306,7 @@ public struct Config: Codable, Equatable {
     public var agentTemp = AgentTemp()
     public var conversations = Conversations()
     public var claudeConversations = ClaudeConversations()
+    public var antigravityConversations = AntigravityConversations()
     public var recordings = Recordings()
     public var packageCaches = PackageCaches()
     public var appCaches = AppCaches()
@@ -298,6 +330,7 @@ public struct Config: Codable, Equatable {
         agentTemp = try c.value(.agentTemp, default: d.agentTemp)
         conversations = try c.value(.conversations, default: d.conversations)
         claudeConversations = try c.value(.claudeConversations, default: d.claudeConversations)
+        antigravityConversations = try c.value(.antigravityConversations, default: d.antigravityConversations)
         recordings = try c.value(.recordings, default: d.recordings)
         packageCaches = try c.value(.packageCaches, default: d.packageCaches)
         appCaches = try c.value(.appCaches, default: d.appCaches)
@@ -315,6 +348,7 @@ public struct Config: Codable, Equatable {
         case .agentTemp: return agentTemp.enabled
         case .conversations: return conversations.enabled
         case .claudeConversations: return claudeConversations.enabled
+        case .antigravityConversations: return antigravityConversations.enabled
         case .packageCaches: return packageCaches.enabled
         case .appCaches: return appCaches.enabled
         case .artifacts: return artifacts.enabled

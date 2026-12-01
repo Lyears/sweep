@@ -2,25 +2,13 @@ import SweepCore
 import SwiftUI
 
 struct PanelView: View {
-    /// 面板里可以展开的区块。同一时间只展开一个。
-    enum Section: Hashable {
-        case rule(RuleID)
-        case storage
-        case pins
-        case history
-        case settings
-    }
+    typealias Section = PanelSection
 
     @EnvironmentObject private var model: AppModel
-    @State private var open: Section?
 
     private static let rules: [RuleID] = [.buildCaches, .dependencies, .workCopies, .packageCaches, .appCaches, .agentTemp,
-                                          .conversations, .claudeConversations, .artifacts, .recordings, .bigItems]
+                                          .conversations, .claudeConversations, .antigravityConversations, .artifacts, .recordings, .bigItems]
     private static let shownItems = 5
-
-    init(open: Section? = nil) {
-        _open = State(initialValue: open)
-    }
 
     var body: some View {
         // 规则多、又能展开，内容可能比屏幕高：超过上限时滚动
@@ -35,13 +23,13 @@ struct PanelView: View {
                 notices
                 Divider()
                 sectionHeader("完整占用", count: nil, section: .storage)
-                if open == .storage { storageList }
+                if model.openSection == .storage { storageList }
                 sectionHeader("已标记的对话", count: model.pins.count, section: .pins)
-                if open == .pins { pinList }
+                if model.openSection == .pins { pinList }
                 sectionHeader("清理记录", count: model.state.history.count, section: .history)
-                if open == .history { historyList }
+                if model.openSection == .history { historyList }
                 sectionHeader("设置", count: nil, section: .settings)
-                if open == .settings { settings }
+                if model.openSection == .settings { settings }
                 Divider()
                 footer
             }
@@ -62,7 +50,7 @@ struct PanelView: View {
     }
 
     private func toggle(_ section: Section) {
-        open = open == section ? nil : section
+        model.openSection = model.openSection == section ? nil : section
     }
 
     // MARK: - 顶部状态
@@ -170,7 +158,7 @@ struct PanelView: View {
                             .monospacedDigit().layoutPriority(1)
                             .foregroundStyle(enabled && (summary?.deletableBytes ?? 0) > 0 ? Color.primary : Color.secondary)
                             .strikethrough(!enabled && rule != .bigItems && (summary?.deletableBytes ?? 0) > 0, color: .secondary)
-                        Image(systemName: open == .rule(rule) ? "chevron.down" : "chevron.right")
+                        Image(systemName: model.openSection == .rule(rule) ? "chevron.down" : "chevron.right")
                             .font(.caption2).foregroundStyle(.tertiary).frame(width: 10)
                     }
                     .contentShape(Rectangle())
@@ -178,7 +166,7 @@ struct PanelView: View {
                 .buttonStyle(.plain)
             }
             .font(.callout)
-            if open == .rule(rule) {
+            if model.openSection == .rule(rule) {
                 ruleDetail(rule, summary).padding(.leading, 22).padding(.bottom, 4)
             }
         }
@@ -205,7 +193,7 @@ struct PanelView: View {
                 .fixedSize(horizontal: false, vertical: true)
             if let summary {
                 // 分类：这一类有多少、占多大、会清还是会留
-                ForEach(summary.groups, id: \.self.label) { group in
+                ForEach(summary.groups, id: \.self) { group in
                     HStack(spacing: 6) {
                         Text(group.deletable ? "清" : "留")
                             .font(.caption2.weight(.semibold))
@@ -335,7 +323,7 @@ struct PanelView: View {
             toggle(section)
         } label: {
             HStack {
-                Image(systemName: open == section ? "chevron.down" : "chevron.right")
+                Image(systemName: model.openSection == section ? "chevron.down" : "chevron.right")
                     .font(.caption2).foregroundStyle(.secondary).frame(width: 10)
                 Text(title)
                 if let count { Text("\(count)").foregroundStyle(.secondary).monospacedDigit() }
@@ -409,7 +397,7 @@ struct PanelView: View {
 
     private var pinList: some View {
         VStack(alignment: .leading, spacing: 6) {
-            Text("这里是用 sweep keep 标记的对话。你在 Codex 里 pin 的对话也会自动保留，见「Codex 对话」。")
+            Text("这里是用 sweep keep 标记的对话。你在 Codex 里 pin 的、或在 Antigravity 里置顶/标星的对话也会自动保留。")
                 .font(.caption).foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
             ForEach(model.pins, id: \.token) { pin in
@@ -469,9 +457,10 @@ struct PanelView: View {
                     value: configBinding(\.idleDays), in: 1...30)
             Stepper("对话闲置 \(Format.number(model.config.conversations.idleDays)) 天后删除",
                     value: Binding(get: { model.config.conversations.idleDays }, set: {
-                        // 两种对话共用一个门槛，界面上只留一个旋钮
+                        // 几种对话共用一个门槛，界面上只留一个旋钮
                         model.config.conversations.idleDays = $0
                         model.config.claudeConversations.idleDays = $0
+                        model.config.antigravityConversations.idleDays = $0
                         model.saveConfig()
                     }), in: 3...90)
             Stepper("项目或工作树闲置 \(Format.number(model.config.dependencies.idleDays)) 天后清理",

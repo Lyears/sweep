@@ -1,4 +1,5 @@
-import XCTest
+import Foundation
+import Testing
 @testable import SweepCore
 
 /// 进程表是注入的：测试里手工搭进程树，观察记录和结束动作都不碰真实进程。
@@ -41,8 +42,8 @@ private func snapshot(_ processes: [ProcessEntry], launchd: Set<Int32>? = [], pr
 
 private let codexApp = "/Applications/ChatGPT.app/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS/codex"
 
-final class ProcessSignatureTests: XCTestCase {
-    func testRecognisesMCPServers() {
+@Suite struct ProcessSignatureTests {
+    @Test func testRecognisesMCPServers() {
         for command in ["node /x/rea-agents/scripts/rea.mjs mcp", "/x/.venv/bin/python /x/.venv/bin/blender-mcp",
                         "npm exec @modelcontextprotocol/server-github", "node /x/.bin/mcp-server-github",
                         "node /x/chrome-devtools-mcp/index.js"] {
@@ -53,7 +54,7 @@ final class ProcessSignatureTests: XCTestCase {
         }
     }
 
-    func testRecognisesDevServersBuildsAndTests() {
+    @Test func testRecognisesDevServersBuildsAndTests() {
         for command in ["next-server (v15.5.21)", "node /p/node_modules/.bin/next build", "node /p/node_modules/.bin/next dev --turbopack",
                         "npm run dev:agent", "npm run build", "bun test", "sh -c timeout 3600 bun test > /tmp/x.log",
                         "node /p/node_modules/.bin/tsc --noEmit", "node /p/node_modules/.bin/vite", "pnpm dev"] {
@@ -65,7 +66,7 @@ final class ProcessSignatureTests: XCTestCase {
         }
     }
 
-    func testRecognisesAgentCLIs() {
+    @Test func testRecognisesAgentCLIs() {
         XCTAssertTrue(ProcessSignature.isAgent(proc(1, "/Users/a/.local/share/claude/versions/2.1.314 --x", name: "2.1.314")))
         XCTAssertTrue(ProcessSignature.isAgent(proc(1, "/opt/grok/grok-1.0.70-macos-aarch64")))
         XCTAssertTrue(ProcessSignature.isAgent(proc(1, codexApp)))
@@ -74,15 +75,15 @@ final class ProcessSignatureTests: XCTestCase {
     }
 }
 
-final class ProcessWatchTests: XCTestCase {
-    func testFirstSightingCountsAsActiveNow() {
+@Suite struct ProcessWatchTests {
+    @Test func testFirstSightingCountsAsActiveNow() {
         let t0 = Date()
         var watch = ProcessWatch()
         watch.observe(snapshot([proc(10, "x")]), now: t0)
         XCTAssertEqual(watch.seen["10@10000"]?.lastActive, t0)
     }
 
-    func testCPUGrowthBelowThresholdKeepsLastActive() {
+    @Test func testCPUGrowthBelowThresholdKeepsLastActive() {
         let t0 = Date()
         var watch = ProcessWatch()
         watch.observe(snapshot([proc(10, "x", cpu: 5)]), now: t0)
@@ -94,7 +95,7 @@ final class ProcessWatchTests: XCTestCase {
         XCTAssertEqual(watch.seen["10@10000"]?.lastActive, t0 + 1200)
     }
 
-    func testBusyNeedsMoreCPUThanActive() {
+    @Test func testBusyNeedsMoreCPUThanActive() {
         let t0 = Date()
         var watch = ProcessWatch()
         watch.observe(snapshot([proc(10, "x", cpu: 0)]), now: t0)
@@ -104,7 +105,7 @@ final class ProcessWatchTests: XCTestCase {
         XCTAssertEqual(watch.seen["10@10000"]?.lastBusy, t0)
     }
 
-    func testLongGapDoesNotDiluteActivity() {
+    @Test func testLongGapDoesNotDiluteActivity() {
         let t0 = Date()
         var watch = ProcessWatch()
         watch.observe(snapshot([proc(10, "x", cpu: 0)]), now: t0)
@@ -113,7 +114,7 @@ final class ProcessWatchTests: XCTestCase {
         XCTAssertEqual(watch.seen["10@10000"]?.lastActive, t0 + 36_000)
     }
 
-    func testReusedPIDWithDifferentStartIsANewProcess() {
+    @Test func testReusedPIDWithDifferentStartIsANewProcess() {
         let t0 = Date()
         var watch = ProcessWatch()
         watch.observe(snapshot([proc(10, "x")]), now: t0)
@@ -124,7 +125,7 @@ final class ProcessWatchTests: XCTestCase {
         XCTAssertEqual(watch.seen["10@777"]?.lastActive, t0 + 7200)
     }
 
-    func testTerminalInputCountsAsActivity() {
+    @Test func testTerminalInputCountsAsActivity() {
         let t0 = Date()
         var watch = ProcessWatch()
         let session = proc(10, "/opt/grok/grok-1.0.70", tty: "ttys001")
@@ -133,20 +134,20 @@ final class ProcessWatchTests: XCTestCase {
         XCTAssertEqual(watch.seen["10@10000"]?.lastBusy, t0 + 600)
     }
 
-    func testOtherUsersProcessesAreNotRecorded() {
+    @Test func testOtherUsersProcessesAreNotRecorded() {
         var watch = ProcessWatch()
         watch.observe(snapshot([proc(10, "x", uid: 0)]), now: Date())
         XCTAssertTrue(watch.seen.isEmpty)
     }
 
-    func testCorruptFileStartsFresh() throws {
+    @Test func testCorruptFileStartsFresh() throws {
         let h = TempHome()
         let file = h.file("processes.json", text: "{not json")
         XCTAssertEqual(ProcessWatch.load(from: file), ProcessWatch())
     }
 }
 
-final class ProcessPlannerTests: XCTestCase {
+@Suite struct ProcessPlannerTests {
     private let t0 = Date()
 
     /// 先看一次，再隔 hours 小时看一次（CPU 不变），返回第二次的计划。
@@ -166,19 +167,19 @@ final class ProcessPlannerTests: XCTestCase {
 
     // MARK: 孤儿残留
 
-    func testIdleOrphanMCPServerIsEnded() {
+    @Test func testIdleOrphanMCPServerIsEnded() {
         let c = plan([proc(10, "node /x/rea.mjs mcp")], after: 2)
         XCTAssertEqual(c.first?.rule, .orphans)
         XCTAssertEqual(ending(c), [10])
     }
 
-    func testOrphanIsKeptUntilIdleLongEnough() {
+    @Test func testOrphanIsKeptUntilIdleLongEnough() {
         let c = plan([proc(10, "node /x/rea.mjs mcp")], after: 0.5)
         XCTAssertEqual(c.count, 1)
         XCTAssertEqual(ending(c), [])
     }
 
-    func testFirstSightingIsNeverEnded() {
+    @Test func testFirstSightingIsNeverEnded() {
         let p = [proc(10, "node /x/rea.mjs mcp")]
         var watch = ProcessWatch()
         let snap = snapshot(p)
@@ -186,7 +187,7 @@ final class ProcessPlannerTests: XCTestCase {
         XCTAssertEqual(ending(ProcessPlanner(config: .allOn, now: t0).plan(snap, watch: watch)), [])
     }
 
-    func testOrphanWithoutAgentSignatureIsIgnored() {
+    @Test func testOrphanWithoutAgentSignatureIsIgnored() {
         // 手动起的常驻服务：孤儿、很老、不占 CPU，但不像 agent 留下的
         let c = plan([proc(10, "node /opt/homebrew/bin/ocx start --port 10100"),
                       proc(11, "node /opt/homebrew/bin/bnbot serve"),
@@ -194,19 +195,19 @@ final class ProcessPlannerTests: XCTestCase {
         XCTAssertTrue(c.isEmpty)
     }
 
-    func testOrphanLeftInTempDirectoryIsEnded() {
+    @Test func testOrphanLeftInTempDirectoryIsEnded() {
         let c = plan([proc(10, "/opt/homebrew/bin/bun /var/folders/p1/x/T/bnbot-mobile-timeout-1/hung-node --version")], after: 2)
         XCTAssertEqual(ending(c), [10])
     }
 
-    func testOrphanTreeIsEndedTogetherWhenAChildMatches() {
+    @Test func testOrphanTreeIsEndedTogetherWhenAChildMatches() {
         let c = plan([proc(10, "sh -c timeout 3600 run-tests"), proc(11, parent: 10, "timeout 3600 bun test"),
                       proc(12, parent: 11, "bun test")], after: 4)
         XCTAssertEqual(ending(c), [10])
         XCTAssertEqual(c.first?.members.map(\.pid), [10, 11, 12])
     }
 
-    func testBusyOrphanIsKept() {
+    @Test func testBusyOrphanIsKept() {
         let t1 = t0 + 2 * 3600
         var watch = ProcessWatch()
         watch.observe(snapshot([proc(10, "bun test", cpu: 0)]), now: t0)
@@ -215,7 +216,7 @@ final class ProcessPlannerTests: XCTestCase {
         XCTAssertEqual(ending(ProcessPlanner(config: .allOn, now: t1).plan(snap, watch: watch)), [])
     }
 
-    func testAppWithMCPChildIsNotAnOrphan() {
+    @Test func testAppWithMCPChildIsNotAnOrphan() {
         // 应用的父进程本来就是 launchd；它带着 MCP 子进程，不能因此被当成孤儿
         let c = plan([proc(10, "/Applications/Claude.app/Contents/MacOS/Claude"),
                       proc(11, parent: 10, "node /x/rea.mjs mcp"),
@@ -224,14 +225,14 @@ final class ProcessPlannerTests: XCTestCase {
         XCTAssertTrue(c.isEmpty, "\(c.map(\.root.pid))")
     }
 
-    func testBundledHelperUnderVarFoldersIsNotAnOrphan() {
+    @Test func testBundledHelperUnderVarFoldersIsNotAnOrphan() {
         // 微信读书的小组件扩展就住在 /var/folders/…/X/ 下，父进程是 launchd，跑了几百小时
         let widget = "/private/var/folders/p1/abc/X/C0166498/d/Wrapper/WeRead.app/PlugIns/ModernWidgetExtension.appex/ModernWidgetExtension"
         XCTAssertTrue(plan([proc(10, widget + " -BSServiceDomains x")], after: 400).isEmpty)
         XCTAssertTrue(plan([proc(11, "/private/var/folders/p1/abc/X/some-helper --serve")], after: 400).isEmpty)
     }
 
-    func testOrphanDevServerWaitsAsLongAsOtherDevServers() {
+    @Test func testOrphanDevServerWaitsAsLongAsOtherDevServers() {
         let tree = [proc(10, "bun run dev"), proc(11, parent: 10, "node /p/node_modules/.bin/electron .")]
         XCTAssertEqual(ending(plan(tree, after: 2)), [])
         XCTAssertEqual(ending(plan(tree, after: 4)), [10])
@@ -242,7 +243,7 @@ final class ProcessPlannerTests: XCTestCase {
         proc(10, "tail -n +1 -F /private/tmp/claude-501/-Users-a-Projects-bnbot/\(session)/tasks/b1.output")
     }
 
-    func testLeftoverOfActiveClaudeSessionIsKept() {
+    @Test func testLeftoverOfActiveClaudeSessionIsKept() {
         var asked: [String] = []
         let c = plan([monitor], after: 2, claudeActivity: { project, id in
             asked.append("\(project)/\(id)")
@@ -253,17 +254,17 @@ final class ProcessPlannerTests: XCTestCase {
         XCTAssertEqual(c.first?.reason.contains("Claude 会话"), true)
     }
 
-    func testLeftoverOfQuietClaudeSessionIsEnded() {
+    @Test func testLeftoverOfQuietClaudeSessionIsEnded() {
         XCTAssertEqual(ending(plan([monitor], after: 2, claudeActivity: { _, _ in self.t0 - 10 * 86400 })), [10])
         // 会话记录已经没了：会话早就不在了
         XCTAssertEqual(ending(plan([monitor], after: 2, claudeActivity: { _, _ in nil })), [10])
     }
 
-    func testLaunchdManagedServiceIsNeverAnOrphanCandidate() {
+    @Test func testLaunchdManagedServiceIsNeverAnOrphanCandidate() {
         XCTAssertTrue(plan([proc(10, "node /x/rea.mjs mcp")], after: 5, launchd: [10]).isEmpty)
     }
 
-    func testReaperLooksUpClaudeTranscripts() throws {
+    @Test func testReaperLooksUpClaudeTranscripts() throws {
         let h = TempHome()
         h.file(".claude/projects/-Users-a-Projects-bnbot/\(session).jsonl", text: "{}")
         let fake = FakeProcessSystem(snapshot([monitor]))
@@ -276,13 +277,13 @@ final class ProcessPlannerTests: XCTestCase {
         XCTAssertEqual(result.candidates.first?.reason.contains("Claude 会话"), true)
     }
 
-    func testUnknownLaunchdListSkipsOrphanRule() {
+    @Test func testUnknownLaunchdListSkipsOrphanRule() {
         let c = plan([proc(10, "node /x/rea.mjs mcp")], after: 5, launchd: nil)
         XCTAssertEqual(ending(c), [])
         XCTAssertEqual(c.first?.reason.contains("launchd"), true)
     }
 
-    func testOrphanWithTerminalIsOnlyEndedWhenItIsAnMCPServer() {
+    @Test func testOrphanWithTerminalIsOnlyEndedWhenItIsAnMCPServer() {
         let c = plan([proc(10, "node /p/node_modules/.bin/next dev", tty: "ttys001"),
                       proc(11, "node /x/rea.mjs mcp", tty: "ttys001")], after: 5)
         XCTAssertEqual(ending(c), [11])
@@ -299,17 +300,17 @@ final class ProcessPlannerTests: XCTestCase {
          proc(1004, parent: 1001, "/Applications/ChatGPT.app/Contents/Resources/codex-cli/bin/codex-code-mode-host")]
     }
 
-    func testIdleCodexToolProcessesAreEnded() {
+    @Test func testIdleCodexToolProcessesAreEnded() {
         let c = plan(codexTree(), after: 4)
         XCTAssertEqual(ending(c), [1002, 1003])
         XCTAssertTrue(c.allSatisfy { $0.rule == .codexTools })
     }
 
-    func testCodexToolsAreKeptBeforeThreshold() {
+    @Test func testCodexToolsAreKeptBeforeThreshold() {
         XCTAssertEqual(ending(plan(codexTree(), after: 2)), [])
     }
 
-    func testCodexToolWithActiveDescendantIsKept() {
+    @Test func testCodexToolWithActiveDescendantIsKept() {
         let t1 = t0 + 4 * 3600
         let browser = proc(1010, parent: 1003, "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome", cpu: 0)
         var watch = ProcessWatch()
@@ -321,7 +322,7 @@ final class ProcessPlannerTests: XCTestCase {
         XCTAssertEqual(ending(ProcessPlanner(config: .allOn, now: t1).plan(snap, watch: watch)), [1002])
     }
 
-    func testTerminalCodexSessionIsNotTreatedAsTheApp() {
+    @Test func testTerminalCodexSessionIsNotTreatedAsTheApp() {
         let c = plan([proc(2000, "/opt/homebrew/bin/codex", tty: "ttys003"),
                       proc(2001, parent: 2000, "node /x/rea.mjs mcp", tty: "ttys003")], after: 4)
         XCTAssertFalse(c.contains { $0.rule == .codexTools })
@@ -329,7 +330,7 @@ final class ProcessPlannerTests: XCTestCase {
 
     // MARK: agent 遗留的 dev server
 
-    func testIdleDevServerStartedByAgentIsEndedFromItsTopmostProcess() {
+    @Test func testIdleDevServerStartedByAgentIsEndedFromItsTopmostProcess() {
         let tree = codexTree() + [proc(1020, parent: 1001, "npm run dev:agent"),
                                   proc(1021, parent: 1020, "node /p/node_modules/.bin/next dev --port 3001"),
                                   proc(1022, parent: 1021, "next-server (v15.5.21)", mb: 7000)]
@@ -339,7 +340,7 @@ final class ProcessPlannerTests: XCTestCase {
         XCTAssertEqual(c.first?.isEnd, true)
     }
 
-    func testDevServerStartedByUserIsIgnored() {
+    @Test func testDevServerStartedByUserIsIgnored() {
         let c = plan([proc(3000, "/Applications/Ghostty.app/Contents/MacOS/ghostty"),
                       proc(3001, parent: 3000, "/bin/zsh", tty: "ttys004"),
                       proc(3002, parent: 3001, "npm run dev", tty: "ttys004")], after: 10)
@@ -362,17 +363,17 @@ final class ProcessPlannerTests: XCTestCase {
         return ProcessPlanner(config: config, now: t1).plan(snap, watch: watch).filter { $0.rule == .devServers }
     }
 
-    func testBusyDevServerOverMemoryCapIsEnded() {
+    @Test func testBusyDevServerOverMemoryCapIsEnded() {
         let c = busyDevServer(mb: 8000, capGB: 4)
         XCTAssertEqual(ending(c), [1020])
         XCTAssertEqual(c.first?.reason.contains("内存"), true)
     }
 
-    func testBusyDevServerUnderMemoryCapIsKept() {
+    @Test func testBusyDevServerUnderMemoryCapIsKept() {
         XCTAssertEqual(ending(busyDevServer(mb: 2000, capGB: 4)), [])
     }
 
-    func testMemoryCapDoesNotEndBuildsOrTests() {
+    @Test func testMemoryCapDoesNotEndBuildsOrTests() {
         // 生产构建本来就要吃很多内存、跑完自己退出；中途结束只会让 agent 重来
         let t1 = t0 + 600
         var config = Config.Processes.allOn
@@ -389,7 +390,7 @@ final class ProcessPlannerTests: XCTestCase {
         XCTAssertEqual(ending(ProcessPlanner(config: config, now: t1).plan(snap, watch: watch)), [])
     }
 
-    func testBuildIsNotADuplicateOfTheDevServer() {
+    @Test func testBuildIsNotADuplicateOfTheDevServer() {
         // 同一目录里一个闲置的 dev server、一个正在跑的构建：两者不是同一样东西的两份
         let t1 = t0 + 3600
         func tree(_ cpu: Double) -> [ProcessEntry] {
@@ -404,7 +405,7 @@ final class ProcessPlannerTests: XCTestCase {
         XCTAssertEqual(ending(ProcessPlanner(config: .allOn, now: t1).plan(snap, watch: watch)), [])
     }
 
-    func testMemoryCapIsOffByDefault() {
+    @Test func testMemoryCapIsOffByDefault() {
         XCTAssertEqual(Config.Processes().devServerMemoryCapGB, 0)
         XCTAssertEqual(ending(busyDevServer(mb: 30_000, capGB: 0)), [])
     }
@@ -428,31 +429,31 @@ final class ProcessPlannerTests: XCTestCase {
         return ProcessPlanner(config: .allOn, now: t1).plan(snap, watch: watch).filter { $0.rule == .devServers }
     }
 
-    func testExtraDevServerInSameProjectIsEndedSooner() {
+    @Test func testExtraDevServerInSameProjectIsEndedSooner() {
         // 都闲置 1 小时：先起的那个留着（还没到 3 小时），后起的多余一份按 30 分钟算
         let c = twoDevServers(after: 1)
         XCTAssertEqual(ending(c), [1030])
         XCTAssertEqual(c.first { $0.root.pid == 1030 }?.reason.contains("pid 1020"), true)
     }
 
-    func testTheDevServerInUseIsTheOneKept() {
+    @Test func testTheDevServerInUseIsTheOneKept() {
         // 后起的那个刚刚还在用，就留它，结束先起的那个
         XCTAssertEqual(ending(twoDevServers(after: 1, secondCPU: 300)), [1020])
     }
 
-    func testBothDevServersInUseAreKept() {
+    @Test func testBothDevServersInUseAreKept() {
         XCTAssertEqual(ending(twoDevServers(after: 1, firstCPU: 300, secondCPU: 300)), [])
     }
 
-    func testDevServersInDifferentProjectsKeepTheirOwnThreshold() {
+    @Test func testDevServersInDifferentProjectsKeepTheirOwnThreshold() {
         XCTAssertEqual(ending(twoDevServers(after: 1, secondDir: "/p/other")), [])
     }
 
-    func testUnknownWorkingDirectoryIsNotTreatedAsDuplicate() {
+    @Test func testUnknownWorkingDirectoryIsNotTreatedAsDuplicate() {
         XCTAssertEqual(ending(twoDevServers(after: 1, secondDir: nil)), [])
     }
 
-    func testDevServerUnderClaudeCodeCounts() {
+    @Test func testDevServerUnderClaudeCodeCounts() {
         let c = plan([proc(4000, "/Users/a/.local/share/claude/versions/2.1.314", name: "2.1.314", tty: "ttys005"),
                       proc(4001, parent: 4000, "/bin/zsh -c npm run build"),
                       proc(4002, parent: 4001, "npm run build")], after: 4, ttyInput: [:])
@@ -467,51 +468,51 @@ final class ProcessPlannerTests: XCTestCase {
          proc(5002, parent: 5001, "node /x/rea.mjs mcp", tty: "ttys002")]
     }
 
-    func testIdleSessionIsEndedUnderMemoryPressure() {
+    @Test func testIdleSessionIsEndedUnderMemoryPressure() {
         let c = plan(grokSession(), after: 30, pressure: true)
         XCTAssertEqual(c.map(\.rule), [.idleSessions])
         XCTAssertEqual(ending(c), [5001])
         XCTAssertEqual(c.first?.members.map(\.pid), [5001, 5002])
     }
 
-    func testIdleSessionIsKeptWithoutMemoryPressure() {
+    @Test func testIdleSessionIsKeptWithoutMemoryPressure() {
         let c = plan(grokSession(), after: 30, pressure: false)
         XCTAssertEqual(ending(c), [])
         XCTAssertEqual(c.first?.reason.contains("内存"), true)
     }
 
-    func testRecentTerminalInputKeepsSession() {
+    @Test func testRecentTerminalInputKeepsSession() {
         let c = plan(grokSession(), after: 30, pressure: true, ttyInput: ["ttys002": t0 + 29 * 3600])
         XCTAssertEqual(ending(c), [])
     }
 
     // MARK: 保护
 
-    func testDisabledRuleProducesNoCandidates() {
+    @Test func testDisabledRuleProducesNoCandidates() {
         var config = Config.Processes.allOn
         config.orphans = false
         XCTAssertTrue(plan([proc(10, "node /x/rea.mjs mcp")], after: 5, config: config).isEmpty)
     }
 
-    func testExcludedCommandIsKept() {
+    @Test func testExcludedCommandIsKept() {
         var config = Config.Processes.allOn
         config.excludes = ["rea.mjs"]
         let c = plan([proc(10, "node /x/rea.mjs mcp")], after: 5, config: config)
         XCTAssertEqual(ending(c), [])
     }
 
-    func testTreeContainingSweepOrItsAncestorsIsKept() {
+    @Test func testTreeContainingSweepOrItsAncestorsIsKept() {
         let c = plan([proc(10, "sh -c bun test"), proc(11, parent: 10, "/Users/a/.local/bin/sweep procs --end")],
                      after: 5, selfPID: 11)
         XCTAssertEqual(ending(c), [])
     }
 
-    func testTreeWithAnotherUsersProcessIsKept() {
+    @Test func testTreeWithAnotherUsersProcessIsKept() {
         let c = plan([proc(10, "node /x/rea.mjs mcp"), proc(11, parent: 10, "/usr/sbin/helper", uid: 0)], after: 5)
         XCTAssertEqual(ending(c), [])
     }
 
-    func testNestedCandidateIsDroppedInFavourOfTheOuterOne() {
+    @Test func testNestedCandidateIsDroppedInFavourOfTheOuterOne() {
         // 闲置会话里的 dev server：会话整个结束，不再单独列 dev server
         let tree = grokSession() + [proc(5003, parent: 5001, "npm run dev", tty: "ttys002")]
         let c = plan(tree, after: 30, pressure: true)
@@ -519,7 +520,7 @@ final class ProcessPlannerTests: XCTestCase {
     }
 }
 
-final class ProcessReaperTests: XCTestCase {
+@Suite struct ProcessReaperTests {
     private func env(_ h: TempHome, _ system: ProcessSystem, now: Date) -> Env {
         var env = h.env()
         env.now = now
@@ -527,7 +528,7 @@ final class ProcessReaperTests: XCTestCase {
         return env
     }
 
-    func testEndsIdleCandidatesAndLogs() throws {
+    @Test func testEndsIdleCandidatesAndLogs() throws {
         let h = TempHome()
         let fake = FakeProcessSystem(snapshot([proc(10, "node /x/rea.mjs mcp")]))
         _ = ProcessReaper(env: env(h, fake, now: h.now)).run(.allOn, end: true)
@@ -541,7 +542,7 @@ final class ProcessReaperTests: XCTestCase {
         XCTAssertTrue(log.contains("rea.mjs"), log)
     }
 
-    func testListingDoesNotEnd() {
+    @Test func testListingDoesNotEnd() {
         let h = TempHome()
         let fake = FakeProcessSystem(snapshot([proc(10, "node /x/rea.mjs mcp")]))
         _ = ProcessReaper(env: env(h, fake, now: h.now)).run(.allOn, end: false)
@@ -550,7 +551,7 @@ final class ProcessReaperTests: XCTestCase {
         XCTAssertEqual(result.candidates.filter(\.isEnd).count, 1)
     }
 
-    func testUnreadableProcessTableEndsNothing() {
+    @Test func testUnreadableProcessTableEndsNothing() {
         let h = TempHome()
         let fake = FakeProcessSystem(nil)
         let result = ProcessReaper(env: env(h, fake, now: h.now)).run(.allOn, end: true)
@@ -558,7 +559,7 @@ final class ProcessReaperTests: XCTestCase {
         XCTAssertNotNil(result.error)
     }
 
-    func testSchedulerEndsProcessesOnlyWhenEnabled() throws {
+    @Test func testSchedulerEndsProcessesOnlyWhenEnabled() throws {
         let h = TempHome()
         let fake = FakeProcessSystem(snapshot([proc(10, "node /x/rea.mjs mcp")]))
         var config = Config()
@@ -574,7 +575,7 @@ final class ProcessReaperTests: XCTestCase {
         XCTAssertEqual(fake.ended.map(\.pid), [10])
     }
 
-    func testProcessCleanupDoesNotNeedDiskCleanupToBeArmed() throws {
+    @Test func testProcessCleanupDoesNotNeedDiskCleanupToBeArmed() throws {
         let h = TempHome()
         let fake = FakeProcessSystem(snapshot([proc(10, "node /x/rea.mjs mcp")]))
         var config = Config()
@@ -586,7 +587,7 @@ final class ProcessReaperTests: XCTestCase {
         XCTAssertFalse(SweepState.load(from: h.env().stateFile).armed)
     }
 
-    func testOldConfigWithoutProcessSectionKeepsItOff() throws {
+    @Test func testOldConfigWithoutProcessSectionKeepsItOff() throws {
         let h = TempHome()
         let file = h.file("c.json", text: #"{"idleDays": 3}"#)
         let config = try Config.load(from: file)
@@ -596,7 +597,7 @@ final class ProcessReaperTests: XCTestCase {
 }
 
 /// 真实进程表和真实的结束动作，只针对测试自己起的子进程。
-final class LiveProcessSystemTests: XCTestCase {
+@Suite struct LiveProcessSystemTests {
     private func spawnSleeper() throws -> Process {
         let p = Process()
         p.executableURL = URL(fileURLWithPath: "/bin/sleep")
@@ -605,7 +606,7 @@ final class LiveProcessSystemTests: XCTestCase {
         return p
     }
 
-    func testSnapshotIncludesThisProcessWithArguments() throws {
+    @Test func testSnapshotIncludesThisProcessWithArguments() throws {
         let snap = try XCTUnwrap(LiveProcessSystem().snapshot())
         let mine = try XCTUnwrap(snap.processes.first { $0.pid == getpid() })
         XCTAssertEqual(mine.uid, getuid())
@@ -616,7 +617,7 @@ final class LiveProcessSystemTests: XCTestCase {
         XCTAssertEqual(mine.cwd, realPath(URL(fileURLWithPath: FileManager.default.currentDirectoryPath)))
     }
 
-    func testEndsAChildProcess() throws {
+    @Test func testEndsAChildProcess() throws {
         let child = try spawnSleeper()
         defer { child.terminate() }
         let system = LiveProcessSystem()
@@ -628,19 +629,19 @@ final class LiveProcessSystemTests: XCTestCase {
         XCTAssertEqual(child.terminationReason, .uncaughtSignal)
     }
 
-    func testParsesLaunchdServiceList() {
+    @Test func testParsesLaunchdServiceList() {
         let output = "gui/501 = {\n\ttype = login\n\tservices = {\n\t\t   94277    -15 \tcom.jacklee.claude-desktop-sync\n"
             + "\t\t       0      0 \tcom.jacklee.sweep.daily\n\t\t   34215      - \tai.bnbot.v3-preview\n\t}\n\tother = {\n\t\t  777 x\n\t}\n}"
         XCTAssertEqual(LiveProcessSystem.parseLaunchdServices(output), [94277, 34215])
     }
 
-    func testReadsLaunchdServicesOfThisUser() throws {
+    @Test func testReadsLaunchdServicesOfThisUser() throws {
         // 跑测试的终端可能不在 gui 域里，读不到时跳过
-        guard let pids = LiveProcessSystem.launchdPIDs(uid: getuid()) else { throw XCTSkip("读不到 gui 域") }
+        guard let pids = LiveProcessSystem.launchdPIDs(uid: getuid()) else { return }
         XCTAssertFalse(pids.isEmpty)
     }
 
-    func testRefusesWhenStartTimeDoesNotMatch() throws {
+    @Test func testRefusesWhenStartTimeDoesNotMatch() throws {
         let child = try spawnSleeper()
         defer { child.terminate() }
         let system = LiveProcessSystem()

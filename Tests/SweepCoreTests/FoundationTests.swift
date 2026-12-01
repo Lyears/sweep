@@ -1,34 +1,35 @@
-import XCTest
+import Foundation
+import Testing
 @testable import SweepCore
 
-final class PathGuardTests: XCTestCase {
-    func testAcceptsPathInsideRoot() {
+@Suite struct PathGuardTests {
+    @Test func testAcceptsPathInsideRoot() {
         let h = TempHome()
         let target = h.dir("root/a/cache")
         XCTAssertNil(PathGuard.validate(target, root: h.path("root")))
     }
 
-    func testRejectsTheRootItself() {
+    @Test func testRejectsTheRootItself() {
         let h = TempHome()
         let root = h.dir("root")
         XCTAssertEqual(PathGuard.validate(root, root: root), .isRoot)
     }
 
-    func testRejectsPathOutsideRoot() {
+    @Test func testRejectsPathOutsideRoot() {
         let h = TempHome()
         h.dir("root")
         let outside = h.dir("elsewhere/cache")
         XCTAssertEqual(PathGuard.validate(outside, root: h.path("root")), .outsideRoot)
     }
 
-    func testRejectsSiblingWithSharedNamePrefix() {
+    @Test func testRejectsSiblingWithSharedNamePrefix() {
         let h = TempHome()
         h.dir("root")
         let sibling = h.dir("root-other/cache")
         XCTAssertEqual(PathGuard.validate(sibling, root: h.path("root")), .outsideRoot)
     }
 
-    func testRejectsSymlinkCandidate() throws {
+    @Test func testRejectsSymlinkCandidate() throws {
         let h = TempHome()
         h.dir("root")
         let real = h.dir("elsewhere/precious")
@@ -37,7 +38,7 @@ final class PathGuardTests: XCTestCase {
         XCTAssertEqual(PathGuard.validate(link, root: h.path("root")), .symlink)
     }
 
-    func testRejectsPathReachedThroughSymlinkedParent() throws {
+    @Test func testRejectsPathReachedThroughSymlinkedParent() throws {
         let h = TempHome()
         h.dir("root")
         h.dir("elsewhere/proj/cache")
@@ -45,27 +46,27 @@ final class PathGuardTests: XCTestCase {
         XCTAssertEqual(PathGuard.validate(h.path("root/proj/cache"), root: h.path("root")), .outsideRoot)
     }
 
-    func testRejectsForbiddenComponent() {
+    @Test func testRejectsForbiddenComponent() {
         let h = TempHome()
         let target = h.dir("root/proj/memory/notes")
         XCTAssertEqual(PathGuard.validate(target, root: h.path("root")), .forbiddenComponent("memory"))
     }
 
-    func testRejectsPathShallowerThanMinDepth() {
+    @Test func testRejectsPathShallowerThanMinDepth() {
         let h = TempHome()
         let target = h.dir("root/Library")
         XCTAssertEqual(PathGuard.validate(target, root: h.path("root"), minDepth: 2), .tooShallow)
     }
 
-    func testRejectsMissingPath() {
+    @Test func testRejectsMissingPath() {
         let h = TempHome()
         h.dir("root")
         XCTAssertEqual(PathGuard.validate(h.path("root/nope"), root: h.path("root")), .missing)
     }
 }
 
-final class MeasureTests: XCTestCase {
-    func testSumsAllocatedBytesOfTree() {
+@Suite struct MeasureTests {
+    @Test func testSumsAllocatedBytesOfTree() {
         let h = TempHome()
         h.file("d/a.bin", bytes: 100_000)
         h.file("d/sub/b.bin", bytes: 200_000)
@@ -74,7 +75,7 @@ final class MeasureTests: XCTestCase {
         XCTAssertLessThan(m.bytes, 400_000)
     }
 
-    func testLatestIsNewestModificationInTree() {
+    @Test func testLatestIsNewestModificationInTree() {
         let h = TempHome()
         h.file("d/old.bin")
         h.file("d/sub/new.bin")
@@ -85,13 +86,13 @@ final class MeasureTests: XCTestCase {
         XCTAssertEqual(age, 1, accuracy: 0.01)
     }
 
-    func testMeasuresSingleFile() {
+    @Test func testMeasuresSingleFile() {
         let h = TempHome()
         h.file("f.bin", bytes: 50_000)
         XCTAssertGreaterThanOrEqual(Measure.measure(h.path("f.bin")).bytes, 50_000)
     }
 
-    func testDoesNotFollowSymlinkOutOfTree() throws {
+    @Test func testDoesNotFollowSymlinkOutOfTree() throws {
         let h = TempHome()
         h.file("big/huge.bin", bytes: 500_000)
         h.file("d/small.bin", bytes: 1_000)
@@ -101,7 +102,7 @@ final class MeasureTests: XCTestCase {
 }
 
 extension MeasureTests {
-    func testHardLinkedFileInsideTreeIsCountedOnce() throws {
+    @Test func testHardLinkedFileInsideTreeIsCountedOnce() throws {
         let h = TempHome()
         h.file("d/a.bin", bytes: 200_000)
         try FileManager.default.linkItem(at: h.path("d/a.bin"), to: h.path("d/b.bin"))
@@ -111,7 +112,7 @@ extension MeasureTests {
     }
 
     /// 文件在树外还有硬链接时，删掉这棵树并不会释放它占的空间。
-    func testFileAlsoLinkedFromOutsideTheTreeIsNotCounted() throws {
+    @Test func testFileAlsoLinkedFromOutsideTheTreeIsNotCounted() throws {
         let h = TempHome()
         h.file("store/shared.bin", bytes: 200_000)
         h.file("store/own.bin", bytes: 50_000)
@@ -123,35 +124,35 @@ extension MeasureTests {
     }
 }
 
-final class TokenScannerTests: XCTestCase {
+@Suite struct TokenScannerTests {
     let token = "sweep-pin:v1:0f8fad5b-d9cb-469f-a165-70867728950e"
 
-    func testFindsTokenInFile() {
+    @Test func testFindsTokenInFile() {
         let h = TempHome()
         let f = h.file("s.jsonl", text: "{\"out\":\"已标记 \(token)\"}\n")
         XCTAssertEqual(TokenScanner.tokens(in: f), [token])
     }
 
-    func testFindsTokenSpanningChunkBoundary() {
+    @Test func testFindsTokenSpanningChunkBoundary() {
         let h = TempHome()
         let f = h.file("s.jsonl", text: String(repeating: "x", count: 50) + token + String(repeating: "y", count: 50))
         XCTAssertEqual(TokenScanner.tokens(in: f, chunkSize: 64), [token])
     }
 
-    func testIgnoresMalformedToken() {
+    @Test func testIgnoresMalformedToken() {
         let h = TempHome()
         let f = h.file("s.jsonl", text: "sweep-pin:v1:not-a-uuid-at-all-not-a-uuid-at-all-xx")
         XCTAssertEqual(TokenScanner.tokens(in: f), [])
     }
 
-    func testEmptyForMissingFile() {
+    @Test func testEmptyForMissingFile() {
         let h = TempHome()
         XCTAssertEqual(TokenScanner.tokens(in: h.path("nope.jsonl")), [])
     }
 }
 
-final class PinStoreTests: XCTestCase {
-    func testAddGeneratesDistinctPrefixedTokens() throws {
+@Suite struct PinStoreTests {
+    @Test func testAddGeneratesDistinctPrefixedTokens() throws {
         let h = TempHome()
         let store = PinStore(file: h.path("pins.json"))
         let a = try store.add(label: "a", sessionID: nil, agent: nil, cwd: nil, now: h.now)
@@ -160,13 +161,13 @@ final class PinStoreTests: XCTestCase {
         XCTAssertNotEqual(a.token, b.token)
     }
 
-    func testPersistsAcrossInstances() throws {
+    @Test func testPersistsAcrossInstances() throws {
         let h = TempHome()
         let pin = try PinStore(file: h.path("pins.json")).add(label: "重要", sessionID: "abc", agent: "claude", cwd: "/x", now: h.now)
         XCTAssertEqual(try PinStore(file: h.path("pins.json")).all(), [pin])
     }
 
-    func testRemoveByLabel() throws {
+    @Test func testRemoveByLabel() throws {
         let h = TempHome()
         let store = PinStore(file: h.path("pins.json"))
         try store.add(label: "a", sessionID: nil, agent: nil, cwd: nil, now: h.now)
@@ -175,7 +176,7 @@ final class PinStoreTests: XCTestCase {
         XCTAssertEqual(try store.all(), [b])
     }
 
-    func testRemoveByToken() throws {
+    @Test func testRemoveByToken() throws {
         let h = TempHome()
         let store = PinStore(file: h.path("pins.json"))
         let a = try store.add(label: "a", sessionID: nil, agent: nil, cwd: nil, now: h.now)
@@ -183,7 +184,7 @@ final class PinStoreTests: XCTestCase {
         XCTAssertEqual(try store.all(), [])
     }
 
-    func testMatchesBySessionID() throws {
+    @Test func testMatchesBySessionID() throws {
         let h = TempHome()
         let store = PinStore(file: h.path("pins.json"))
         let pin = try store.add(label: "a", sessionID: "sess-1", agent: nil, cwd: nil, now: h.now)
@@ -192,7 +193,7 @@ final class PinStoreTests: XCTestCase {
         XCTAssertNil(try store.match(file: f, sessionID: "sess-2"))
     }
 
-    func testMatchesByTokenInsideFile() throws {
+    @Test func testMatchesByTokenInsideFile() throws {
         let h = TempHome()
         let store = PinStore(file: h.path("pins.json"))
         let pin = try store.add(label: "a", sessionID: nil, agent: nil, cwd: nil, now: h.now)
@@ -200,7 +201,7 @@ final class PinStoreTests: XCTestCase {
         XCTAssertEqual(try store.match(file: f, sessionID: nil), pin)
     }
 
-    func testUnregisteredTokenInFileDoesNotMatch() throws {
+    @Test func testUnregisteredTokenInFileDoesNotMatch() throws {
         let h = TempHome()
         let store = PinStore(file: h.path("pins.json"))
         try store.add(label: "a", sessionID: nil, agent: nil, cwd: nil, now: h.now)
@@ -210,15 +211,15 @@ final class PinStoreTests: XCTestCase {
 }
 
 extension PinStoreTests {
-    func testCorruptPinsFileThrowsInsteadOfReadingAsEmpty() {
+    @Test func testCorruptPinsFileThrowsInsteadOfReadingAsEmpty() {
         let h = TempHome()
         let f = h.file("pins.json", text: "[ broken")
         XCTAssertThrowsError(try PinStore(file: f).all())
     }
 }
 
-final class ConfigTests: XCTestCase {
-    func testMissingFileYieldsApprovedDefaults() throws {
+@Suite struct ConfigTests {
+    @Test func testMissingFileYieldsApprovedDefaults() throws {
         let h = TempHome()
         let c = try Config.load(from: h.path("config.json"))
         XCTAssertEqual(c.idleDays, 3)
@@ -232,7 +233,7 @@ final class ConfigTests: XCTestCase {
         XCTAssertEqual(c.artifacts.idleDays, 30)
     }
 
-    func testPartialFileKeepsDefaultsForMissingKeys() throws {
+    @Test func testPartialFileKeepsDefaultsForMissingKeys() throws {
         let h = TempHome()
         let f = h.file("config.json", text: #"{"idleDays": 7, "conversations": {"enabled": false}}"#)
         let c = try Config.load(from: f)
@@ -242,13 +243,13 @@ final class ConfigTests: XCTestCase {
         XCTAssertEqual(c.buildCaches.sizeCapGB, 10)
     }
 
-    func testCorruptFileThrowsInsteadOfFallingBackToDefaults() {
+    @Test func testCorruptFileThrowsInsteadOfFallingBackToDefaults() {
         let h = TempHome()
         let f = h.file("config.json", text: "{ not json")
         XCTAssertThrowsError(try Config.load(from: f))
     }
 
-    func testRoundTrip() throws {
+    @Test func testRoundTrip() throws {
         let h = TempHome()
         var c = Config()
         c.idleDays = 5
@@ -257,7 +258,7 @@ final class ConfigTests: XCTestCase {
         XCTAssertEqual(try Config.load(from: h.path("sub/config.json")), c)
     }
 
-    func testPackageCachesNeverIncludeNpxDirectory() {
+    @Test func testPackageCachesNeverIncludeNpxDirectory() {
         XCTAssertFalse(Config().packageCaches.paths.contains { $0.contains("_npx") })
     }
 }

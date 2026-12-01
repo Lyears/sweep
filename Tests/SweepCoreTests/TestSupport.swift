@@ -1,6 +1,75 @@
 import Foundation
-import XCTest
+import Testing
 @testable import SweepCore
+
+// MARK: - Swift Testing 兼容层（让原有断言无需完整 Xcode 即可在 Command Line Tools 下运行）
+
+func XCTAssertEqual<T: Equatable>(_ a: T, _ b: T, _ message: String = "", fileID: String = #fileID, filePath: String = #filePath, line: Int = #line, column: Int = #column) {
+    let loc = SourceLocation(fileID: fileID, filePath: filePath, line: line, column: column)
+    #expect(a == b, "\(message)", sourceLocation: loc)
+}
+
+func XCTAssertEqual(_ a: Double, _ b: Double, accuracy: Double, _ message: String = "", fileID: String = #fileID, filePath: String = #filePath, line: Int = #line, column: Int = #column) {
+    let loc = SourceLocation(fileID: fileID, filePath: filePath, line: line, column: column)
+    #expect(abs(a - b) <= accuracy, "\(message)", sourceLocation: loc)
+}
+
+func XCTAssertNotEqual<T: Equatable>(_ a: T, _ b: T, _ message: String = "", fileID: String = #fileID, filePath: String = #filePath, line: Int = #line, column: Int = #column) {
+    let loc = SourceLocation(fileID: fileID, filePath: filePath, line: line, column: column)
+    #expect(a != b, "\(message)", sourceLocation: loc)
+}
+
+func XCTAssertTrue(_ value: Bool, _ message: String = "", fileID: String = #fileID, filePath: String = #filePath, line: Int = #line, column: Int = #column) {
+    let loc = SourceLocation(fileID: fileID, filePath: filePath, line: line, column: column)
+    #expect(value, "\(message)", sourceLocation: loc)
+}
+
+func XCTAssertFalse(_ value: Bool, _ message: String = "", fileID: String = #fileID, filePath: String = #filePath, line: Int = #line, column: Int = #column) {
+    let loc = SourceLocation(fileID: fileID, filePath: filePath, line: line, column: column)
+    #expect(!value, "\(message)", sourceLocation: loc)
+}
+
+func XCTAssertNil<T>(_ value: T?, _ message: String = "", fileID: String = #fileID, filePath: String = #filePath, line: Int = #line, column: Int = #column) {
+    let loc = SourceLocation(fileID: fileID, filePath: filePath, line: line, column: column)
+    #expect(value == nil, "\(message)", sourceLocation: loc)
+}
+
+func XCTAssertNotNil<T>(_ value: T?, _ message: String = "", fileID: String = #fileID, filePath: String = #filePath, line: Int = #line, column: Int = #column) {
+    let loc = SourceLocation(fileID: fileID, filePath: filePath, line: line, column: column)
+    #expect(value != nil, "\(message)", sourceLocation: loc)
+}
+
+func XCTAssertGreaterThan<T: Comparable>(_ a: T, _ b: T, _ message: String = "", fileID: String = #fileID, filePath: String = #filePath, line: Int = #line, column: Int = #column) {
+    let loc = SourceLocation(fileID: fileID, filePath: filePath, line: line, column: column)
+    #expect(a > b, "\(message)", sourceLocation: loc)
+}
+
+func XCTAssertGreaterThanOrEqual<T: Comparable>(_ a: T, _ b: T, _ message: String = "", fileID: String = #fileID, filePath: String = #filePath, line: Int = #line, column: Int = #column) {
+    let loc = SourceLocation(fileID: fileID, filePath: filePath, line: line, column: column)
+    #expect(a >= b, "\(message)", sourceLocation: loc)
+}
+
+func XCTAssertLessThan<T: Comparable>(_ a: T, _ b: T, _ message: String = "", fileID: String = #fileID, filePath: String = #filePath, line: Int = #line, column: Int = #column) {
+    let loc = SourceLocation(fileID: fileID, filePath: filePath, line: line, column: column)
+    #expect(a < b, "\(message)", sourceLocation: loc)
+}
+
+func XCTAssertLessThanOrEqual<T: Comparable>(_ a: T, _ b: T, _ message: String = "", fileID: String = #fileID, filePath: String = #filePath, line: Int = #line, column: Int = #column) {
+    let loc = SourceLocation(fileID: fileID, filePath: filePath, line: line, column: column)
+    #expect(a <= b, "\(message)", sourceLocation: loc)
+}
+
+func XCTAssertThrowsError<T>(_ expr: @autoclosure () throws -> T, _ message: String = "", fileID: String = #fileID, filePath: String = #filePath, line: Int = #line, column: Int = #column) {
+    let loc = SourceLocation(fileID: fileID, filePath: filePath, line: line, column: column)
+    #expect(throws: (any Error).self, "\(message)", sourceLocation: loc) {
+        _ = try expr()
+    }
+}
+
+func XCTUnwrap<T>(_ value: T?, _ message: String = "", fileID: String = #fileID, filePath: String = #filePath, line: Int = #line, column: Int = #column) throws -> T {
+    let loc = SourceLocation(fileID: fileID, filePath: filePath, line: line, column: column)
+    return try #require(value, "\(message)", sourceLocation: loc)
+}
 
 /// 一个隔离的假 home 目录，测试结束自动删除。
 final class TempHome {
