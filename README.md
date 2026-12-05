@@ -52,12 +52,12 @@ Tighter rules mean: cache rules go from "untouched for 3 days" to "untouched for
 
 | Rule | Scope | Cleaned when | Default |
 |---|---|---|---|
-| Build caches | `.next`, `.next-*`, `*.bun-build`, `src-tauri/target` under `~/Projects` | Untouched for 3 days, or a single cache over 10 GB | On |
+| Build caches | `.next`, `.next-*`, `.turbo`, `.nuxt`, `.output`, `.svelte-kit`, `.astro`, `.parcel-cache`, `.expo`, SwiftPM `.build/{out,index-build,arm64-apple-macosx,x86_64-apple-macosx}` (never `checkouts`/`repositories`), `*.bun-build`, `src-tauri/target` (with valid 43-byte `CACHEDIR.TAG`) under `~/Projects` (plus auto-discovered `~/Documents/Projects`, `~/Documents/Codex`) | Untouched for 3 days, or a single cache over 10 GB | On |
 | Idle project dependencies | `node_modules`, and virtual envs that have a lockfile or requirements file | The project hasn't changed for 14 days | On |
-| Worktrees and build copies | `~/Projects/*-worktrees/*`, `~/Projects/*-build*`, `~/.codex/worktrees/*/*` | Clean git worktrees, untouched for 14 days, with all commits on a branch | Off |
-| Package and tool caches | Yarn, npm, pnpm, bun, uv and pip download caches; Docker Scout | All emptied once their total exceeds 20 GB | On |
-| App caches | Other apps' caches in `~/Library/Caches` | Untouched for 3 days | On |
-| Agent temp directories | `~/.cache/bnbot-*`, `~/Library/Caches/bnbot-*`, `~/.gemini/antigravity/crashes/*` | Untouched for 3 days | On |
+| Worktrees and build copies | `~/Projects/*-worktrees/*`, `~/Projects/*-build*`, `~/.codex/worktrees/*/*`, `~/.claude/worktrees/*/*` | Clean git worktrees, untouched for 14 days, with all commits on a branch | Off |
+| Package and tool caches | Yarn, npm, pnpm, bun, uv, pip, `Homebrew/downloads`, `Homebrew/Cask` (never `Homebrew/api`), Docker Scout | All emptied once their total exceeds 20 GB | On |
+| App caches | Other apps' caches in `~/Library/Caches` (skipping `Homebrew`, `Google`, and common EDR/security prefixes, with Chromium `SingletonLock` live-lock detection), stateless cache leaves of AI apps (Codex, Antigravity, Claude, Chrome DevTools MCP), and Chromium `code_sign_clone` leftovers under `/private/var/folders` | Untouched for 3 days (and app closed / 5-guard verified for `code_sign_clone`) | On |
+| Agent temp directories | `~/.cache/bnbot-*`, `~/Library/Caches/bnbot-*`, `~/.gemini/antigravity/crashes/*`, and old AI agent version binaries (Claude Desktop, Claude CLI, Cursor Agent, `agent-browser`) | Untouched for 3 days; old versions keep the active version + 1 previous version (skipped if active version is uncertain) | On |
 | Codex conversations | Session files in `~/.codex/sessions` and `archived_sessions`, including compressed `.jsonl.zst` | See the next section | On |
 | Claude conversations | `~/.claude/projects/*/<uuid>.jsonl` and the matching directory | Untouched for 7 days and not pinned | On |
 | Antigravity conversations | Conversation DBs, `brain/<uuid>`, and annotations under `~/.gemini/antigravity` (plus `-ide`, `-cli`) | See the next section | On |
@@ -71,10 +71,12 @@ Rules that are switched off are still measured during a scan, so the panel shows
 
 Some trade-offs:
 
-- **Build caches have a size cap.** A project you use every day is never "untouched for 3 days", which is exactly how that 136 GB cache grew. When a cache is over the cap but a dev server is running, Sweep leaves it alone and sends a notification instead.
-- **Package caches are capped by size, not age.** They are in constant use, so emptying them on a schedule would only cause repeated downloads.
+- **Default project roots auto-discovery.** When `projectRoots` stays at its default `["~/Projects"]`, Sweep also includes `~/Documents/Projects` and `~/Documents/Codex` if they exist (without double-counting them in personal files). Explicitly customized `projectRoots` are never altered.
+- **Build caches have a size cap and keypair protection.** A project you use every day is never "untouched for 3 days", which is exactly how that 136 GB cache grew. When a cache is over the cap but a dev server is running, Sweep leaves it alone and sends a notification instead. Any build cache containing `*-keypair.json` is never deleted, and `src-tauri/target` is only matched after verifying the standard 43-byte `CACHEDIR.TAG` signature.
+- **Package caches are capped by size, not age.** They are in constant use, so emptying them on a schedule would only cause repeated downloads. Homebrew cleanup targets only `Homebrew/downloads` and `Homebrew/Cask`, never `Homebrew/api`.
 - **Dependencies follow project activity.** A project's activity time is the newest of its source files, git operations and last install; all packages in one git repository share that time, so a monorepo is never half-cleaned.
-- **AI tool caches are kept by default.** App caches whose names contain openai, claude, codex, bnbot, cursor and similar keywords are listed with their size but not cleaned.
+- **App caches are hardened; AI apps only clean stateless cache leaves.** Top-level caches under `~/Library/Caches` skip `Homebrew`, `Google`, common EDR/security prefixes, AI tools (by default), and any directory with a live Chromium `SingletonLock`. For Codex, Antigravity, Claude, and Chrome DevTools MCP, Sweep targets only known stateless cache leaves (`Cache`, `Code Cache`, `GPUCache`, etc.) once the app has exited — cookies, tokens, and local storage are never touched. Chromium `code_sign_clone` leftovers under `/private/var/folders` require all 5 fail-closed guards (whitelisted Chromium bundle ID, single `.app`/`.app.bundle` child with matching `CFBundleIdentifier` and non-symlink executable, idle ≥ 1 hour, browser not running, and no open file handles).
+- **Old agent versions prune fail-closed.** For Claude Desktop, Claude CLI, Cursor Agent, and `agent-browser`, Sweep keeps the active version plus 1 previous version; if the active version or running command list cannot be confirmed, nothing is deleted.
 - **Only safe worktrees are removed.** A worktree must be a git worktree with no uncommitted or untracked changes, and its current commit must be on a branch. Removal only deletes the checked-out files; the branch stays in the main repository. Plain copies that aren't git worktrees are only ever shown.
 
 ### How Codex conversations are judged
@@ -119,7 +121,7 @@ These are hard-coded and covered by tests:
 1. Every item is re-validated right before deletion: it must exist, must not itself be a symlink, and after resolving symlinks must sit strictly inside its rule's root directory.
 2. Any path containing a `memory` or `.git` component is refused, so Claude's memory directory can never be deleted.
 3. Conversations are matched only by UUID-shaped file names; other files next to them never match.
-4. Build caches and dependencies are skipped if they contain any git-tracked file, and also when git can't give an answer.
+4. Build caches and dependencies are skipped if they contain any git-tracked file, and also when git can't give an answer. Build caches containing `*-keypair.json` are always kept, and `target` directories must carry a valid 43-byte `CACHEDIR.TAG` signature.
 5. Projects referenced from outside the project directory keep their dependencies. References include globally linked packages, commands on the PATH, agent skill links and scheduled-job configurations. `sweep refs` lists the references it currently detects.
 6. Directories that can't be fully read are kept.
 7. A corrupt config file aborts the whole run instead of falling back to defaults.
@@ -154,7 +156,15 @@ sweep unkeep "label"       # unpin
 
 The "Full disk usage" section of the panel breaks the whole disk down by area: project code, agents and developer tools, caches, app data, app containers, temporary files, your files, applications, the system, and the part that can't be measured. Each area shows its size, how much of it Sweep can clean, and whether it can be deleted and how to deal with it.
 
-Measuring the whole home folder takes two to three minutes, so it runs in the background after a scan and is cached for 6 hours. You can also click Refresh or run `sweep storage`. "Can't be measured" is used space minus everything that could be measured — mostly system-protected folders such as WeChat, browsers, Mail, the Photos library and the Trash.
+Measuring the whole home folder cold takes a couple of minutes, so it runs in the background after a scan and is cached for 6 hours; subsequent warm scans reuse the persistent directory cache. You can also click Refresh or run `sweep storage [--refresh]`. "Can't be measured" is used space minus everything that could be measured — mostly system-protected folders such as WeChat, browsers, Mail, the Photos library and the Trash.
+
+### Three-layer scanning engine
+
+To keep both menu bar scans and scheduled cleanups fast without giving up accuracy:
+
+1. **L1 `getattrlistbulk` bulk traversal**: fetches entry types, sizes, mtimes, link counts, and inode numbers in batches to cut down per-file syscalls while deduplicating hard links.
+2. **L2 cleanup-mode early exit**: during cleanup runs (`ScanMode.cleanup`), skips disabled rules and display-only items, and aborts directory traversal as soon as a file newer than the idle cutoff is found.
+3. **L3 persistent directory cache + `FSEvents` incremental invalidation**: stores directory measurements in `dir-cache.bin` and replays `FSEvents` on the next run to invalidate only modified paths and their ancestors (falling back to a full rescan if events are dropped or the cache metadata doesn't match).
 
 ## Ending idle agent processes
 
@@ -197,15 +207,15 @@ sweep procs on | off  # turn automatic ending on / off
 ## Command line
 
 ```bash
-sweep scan [--all] [--tight] [--rule <rule>] # scan only and list what would be cleaned; --rule filters to specific rules
-sweep scan --timing             # time each rule's scan
-sweep run [--dry-run] [--tight] # clean now
-sweep status                    # status
-sweep refs                      # project paths referenced from outside
-sweep storage                   # full disk usage and what can be deleted
-sweep arm | disarm              # turn automatic cleanup on / off
-sweep procs [--all] [--end]     # processes agents left behind; --end ends the idle ones now
-sweep procs on | off            # turn automatic ending of idle processes on / off
+sweep scan [--all] [--tight] [--rule <rule>] # scan only and list what would be cleaned; repeat --rule to filter specific rules
+sweep scan --timing [--rule <rule>]          # time each rule's scan
+sweep run [--dry-run] [--tight]              # clean now
+sweep status                                 # status
+sweep refs                                   # project paths referenced from outside
+sweep storage [--refresh]                    # full disk usage and what can be deleted (--refresh bypasses DirCache)
+sweep arm | disarm                           # turn automatic cleanup on / off
+sweep procs|processes [--all] [--end]        # processes agents left behind (processes is an alias for procs); --end ends idle ones now
+sweep procs|processes on | off               # turn automatic ending of idle processes on / off
 ```
 
 Set `SWEEP_HOME=/some/dir` to point every path at another directory, for rehearsals that never touch real data.
@@ -214,7 +224,7 @@ Set `SWEEP_HOME=/some/dir` to point every path at another directory, for rehears
 
 | Content | Path |
 |---|---|
-| Settings, pin list, run state, last scan results, process observations | `~/Library/Application Support/Sweep/` |
+| Settings, pin list, run state, last scan results, directory cache (`dir-cache.bin`), process observations | `~/Library/Application Support/Sweep/` |
 | Cleanup log (what was deleted or ended, how big, and why) | `~/Library/Logs/Sweep/sweep.log` |
 | Scheduled-job output | `~/Library/Logs/Sweep/launchd.log` |
 

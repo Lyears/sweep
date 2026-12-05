@@ -1,85 +1,59 @@
 import Foundation
+import SQLite3
 
 public enum Format {
-    /// 与「系统设置 › 储存空间」和访达一致，按 1000 进制。
     public static let gigabyte: Double = 1_000_000_000
 
     public static func bytes(_ n: Int64) -> String {
         let units = ["B", "KB", "MB", "GB", "TB"]
-        var value = Double(n)
-        var i = 0
-        while value >= 1000, i < units.count - 1 {
-            value /= 1000
-            i += 1
-        }
+        var value = Double(n), i = 0
+        while value >= 1000, i < units.count - 1 { value /= 1000; i += 1 }
         return i == 0 ? "\(n) B" : String(format: value >= 100 ? "%.0f %@" : "%.1f %@", value, units[i])
     }
 
-    /// 整数不带小数点，其余保留原样。
-    public static func number(_ value: Double) -> String {
-        value == value.rounded() ? "\(Int(value))" : "\(value)"
-    }
-
-    public static func gb(_ value: Double) -> String {
-        value == value.rounded() ? "\(Int(value))G" : "\(value)G"
-    }
+    public static func number(_ value: Double) -> String { value == value.rounded() ? "\(Int(value))" : "\(value)" }
+    public static func gb(_ value: Double) -> String { "\(number(value))G" }
 }
 
 extension Array {
-    /// 并行执行 transform，结果顺序与输入一致。用于磁盘遍历这类各项互不相干的慢操作。
     func parallelMap<R>(_ transform: (Element) -> R) -> [R] {
         guard count > 1 else { return map(transform) }
         return [R](unsafeUninitializedCapacity: count) { buffer, initialized in
             let base = buffer.baseAddress!
-            DispatchQueue.concurrentPerform(iterations: count) { i in
-                (base + i).initialize(to: transform(self[i]))
-            }
+            DispatchQueue.concurrentPerform(iterations: count) { i in (base + i).initialize(to: transform(self[i])) }
             initialized = count
         }
     }
 }
 
 enum Git {
-    /// 执行 git 并返回去掉首尾空白的标准输出；命令失败返回 nil。
+    enum Tracking { case tracked, untracked, unknown }
+
+    private static func run(_ arguments: [String], captureStderr: Bool = false) -> (status: Int32, out: Data, err: String)? {
+        let p = Process(), out = Pipe(), err = captureStderr ? Pipe() : nil
+        p.executableURL = URL(fileURLWithPath: "/usr/bin/git")
+        p.arguments = arguments
+        p.standardOutput = out
+        p.standardError = err ?? FileHandle.nullDevice
+        guard (try? p.run()) != nil else { return nil }
+        let outData = out.fileHandleForReading.readDataToEndOfFile()
+        let errText = err.map { String(decoding: $0.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self) } ?? ""
+        p.waitUntilExit()
+        return (p.terminationStatus, outData, errText)
+    }
+
     static func output(_ arguments: [String]) -> String? {
-        let process = Process()
-        process.executableURL = URL(fileURLWithPath: "/usr/bin/git")
-        process.arguments = arguments
-        let out = Pipe()
-        process.standardOutput = out
-        process.standardError = FileHandle.nullDevice
-        do { try process.run() } catch { return nil }
-        let data = out.fileHandleForReading.readDataToEndOfFile()
-        process.waitUntilExit()
-        guard process.terminationStatus == 0 else { return nil }
-        return String(decoding: data, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let r = run(arguments), r.status == 0 else { return nil }
+        return String(decoding: r.out, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
-    enum Tracking {
-        case tracked
-        case untracked
-        /// git 无法给出结论。调用方应按「受跟踪」处理，宁可不删。
-        case unknown
-    }
-
-    /// url 自身或其内部是否有被 git 跟踪的文件。
     static func tracking(of url: URL) -> Tracking {
-        // 先沿上级目录做一次轻量 lstat，确认附近确实在 git 仓库里，避免对非 git 项目反复起子进程
         guard hasGitAncestor(of: url.deletingLastPathComponent()) else { return .untracked }
-        let process = Process()
-        process.executableURL = URL(fileURLWithPath: "/usr/bin/git")
-        process.arguments = ["-C", url.deletingLastPathComponent().path, "ls-files", "--", url.lastPathComponent]
-        let out = Pipe()
-        let err = Pipe()
-        process.standardOutput = out
-        process.standardError = err
-        do { try process.run() } catch { return .unknown }
-        let output = out.fileHandleForReading.readDataToEndOfFile()
-        let errors = String(decoding: err.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
-        process.waitUntilExit()
-
-        if process.terminationStatus == 0 { return output.isEmpty ? .untracked : .tracked }
-        return errors.contains("not a git repository") ? .untracked : .unknown
+        guard let r = run(["-C", url.deletingLastPathComponent().path, "ls-files", "--", url.lastPathComponent], captureStderr: true) else {
+            return .unknown
+        }
+        if r.status == 0 { return r.out.isEmpty ? .untracked : .tracked }
+        return r.err.contains("not a git repository") ? .untracked : .unknown
     }
 
     private static func hasGitAncestor(of directory: URL) -> Bool {
@@ -94,25 +68,19 @@ enum Git {
 }
 
 enum Glob {
-    struct Match {
-        let url: URL
-        /// 模式里第一个通配符之前的目录，用作删除校验的根。
-        let root: URL
-    }
+    struct Match { let url: URL; let root: URL }
 
     /// 逐段展开只含 `*` 的简单通配模式，不跟随符号链接。
     static func expand(_ pattern: String, env: Env) -> [Match] {
         let parts = env.expand(pattern).pathComponents
-        var current = [URL(fileURLWithPath: "/")]
-        var root: URL?
+        var current = [URL(fileURLWithPath: "/")], root: URL?
         let fm = FileManager.default
-
         for part in parts.dropFirst() {
             if part.contains("*") {
                 if root == nil { root = current.first }
-                current = current.flatMap { dir -> [URL] in
-                    let names = (try? fm.contentsOfDirectory(atPath: dir.path)) ?? []
-                    return names.filter { fnmatch(part, $0, 0) == 0 }.sorted().map { dir.appendingPathComponent($0) }
+                current = current.flatMap { dir in
+                    ((try? fm.contentsOfDirectory(atPath: dir.path)) ?? [])
+                        .filter { fnmatch(part, $0, 0) == 0 }.sorted().map { dir.appendingPathComponent($0) }
                 }
             } else {
                 current = current.map { $0.appendingPathComponent(part) }
@@ -124,15 +92,10 @@ enum Glob {
 }
 
 enum FileKind {
-    case file
-    case directory
-    case symlink
-    case other
+    case file, directory, symlink, other
 
-    /// 不跟随符号链接；路径不存在返回 nil。
     static func of(_ url: URL) -> FileKind? { info(url.path)?.kind }
 
-    /// 一次 lstat 同时取类型和修改时间（epoch 秒）。
     static func info(_ path: String) -> (kind: FileKind, mtime: Double)? {
         var st = stat()
         guard lstat(path, &st) == 0 else { return nil }
@@ -144,5 +107,53 @@ enum FileKind {
         default: kind = .other
         }
         return (kind, Double(st.st_mtimespec.tv_sec) + Double(st.st_mtimespec.tv_nsec) / 1e9)
+    }
+}
+
+enum SQLiteReadOnly {
+    struct Error: Swift.Error { let message: String }
+
+    static func open<T>(path: String, busyTimeoutMs: Int32 = 3000, _ body: (OpaquePointer) throws -> T) throws -> T {
+        var handle: OpaquePointer?
+        guard sqlite3_open_v2(path, &handle, SQLITE_OPEN_READONLY, nil) == SQLITE_OK, let db = handle else {
+            sqlite3_close(handle)
+            throw Error(message: "打不开")
+        }
+        defer { sqlite3_close(db) }
+        sqlite3_busy_timeout(db, busyTimeoutMs)
+        return try body(db)
+    }
+
+    static func columns(in db: OpaquePointer, table: String) throws -> Set<String> {
+        var cols: Set<String> = []
+        try query(db: db, sql: "PRAGMA table_info(\(table))") { if $0.count > 1, let n = $0[1] { cols.insert(n) } }
+        return cols
+    }
+
+    static func query(db: OpaquePointer, sql: String, row: ([String?]) -> Void) throws {
+        var statement: OpaquePointer?
+        guard sqlite3_prepare_v2(db, sql, -1, &statement, nil) == SQLITE_OK, let stmt = statement else {
+            throw Error(message: String(cString: sqlite3_errmsg(db)))
+        }
+        defer { sqlite3_finalize(stmt) }
+        let count = sqlite3_column_count(stmt)
+        while true {
+            let step = sqlite3_step(stmt)
+            if step == SQLITE_DONE { break }
+            guard step == SQLITE_ROW else { throw Error(message: String(cString: sqlite3_errmsg(db))) }
+            row((0..<count).map { i in sqlite3_column_text(stmt, i).map { String(cString: $0) } })
+        }
+    }
+}
+
+enum ConversationGraph {
+    /// 沿着父对话找到最顶层根对话；无父节点或成环时返回 nil。
+    static func root(of id: String, parentOf: [String: String]) -> String? {
+        var current = id, visited: Set<String> = [id]
+        while let parent = parentOf[current] {
+            guard visited.insert(parent).inserted else { return nil }
+            current = parent
+        }
+        return current == id ? nil : current
     }
 }

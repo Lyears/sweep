@@ -1,414 +1,227 @@
+import Darwin
 import Foundation
 
-/// 通过进程列表和各进程的工作目录，判断项目的构建缓存是否正在被使用。
-/// 一个实例只取一次进程快照，每次运行应新建实例。
+extension FileManager { func names(at path: String) -> [String] { (try? contentsOfDirectory(atPath: path)) ?? [] } }
+
+/// 通过进程列表与工作目录判断项目缓存或应用是否正被使用。一个实例只取一次进程快照。
 public final class LiveProcessProbe: ProcessProbe {
-    private lazy var snapshot: [(pid: pid_t, command: String)]? = Self.processList()
-    private var directories: [pid_t: String?] = [:]
-
+    private let lock = NSLock()
+    private var loaded = false, cachedSnapshot: [(pid: pid_t, command: String)]?, directories: [pid_t: String?] = [:]
     public init() {}
-
-    private static func needles(for kind: CacheKind) -> [String] {
-        switch kind {
-        case .next: return ["next dev", "next build", "next start", "next-server", "turbopack"]
-        case .cargoTarget: return ["cargo", "rustc", "tauri"]
-        case .bunBuild: return ["bun build"]
-        case .dependencies: return ["node", "bun", "npm", "pnpm", "yarn", "deno", "vite", "tsx", "python", "uvicorn", "gunicorn", "celery"]
-        }
-    }
-
-    /// 命令属于会读写该类缓存的工具，且工作目录在项目内。
-    /// 只看工作目录会误伤：停在项目里的终端、编辑器、MCP 服务都不该算。
+    private static let cacheNeedles: [CacheKind: [String]] = [
+        .next: ["next dev", "next build", "next start", "next-server", "turbopack"], .cargoTarget: ["cargo", "rustc", "tauri"], .bunBuild: ["bun build"],
+        .dependencies: ["node", "bun", "npm", "pnpm", "yarn", "deno", "vite", "tsx", "python", "uvicorn", "gunicorn", "celery"],
+        .modernJS: ["next", "vite", "nuxt", "astro", "svelte", "turbo", "parcel", "expo", "node"], .swiftBuild: ["swift", "swift-build", "swift-frontend", "sourcekit-lsp"],
+    ]
     static func matches(command: String, cwd: String, projectDir: String, kind: CacheKind) -> Bool {
-        guard needles(for: kind).contains(where: command.contains) else { return false }
-        // 文件系统不区分大小写，同一目录可能以不同大小写出现
-        let project = projectDir.lowercased()
-        let dir = cwd.lowercased()
-        return dir == project || dir.hasPrefix(project + "/")
+        guard (cacheNeedles[kind] ?? []).contains(where: command.contains) else { return false }
+        let p = projectDir.lowercased(), d = cwd.lowercased(); return d == p || d.hasPrefix(p + "/")
     }
-
     static func workingDirectory(of pid: pid_t) -> String? {
-        var info = proc_vnodepathinfo()
-        let size = Int32(MemoryLayout<proc_vnodepathinfo>.size)
-        guard proc_pidinfo(pid, PROC_PIDVNODEPATHINFO, 0, &info, size) == size else { return nil }
-        return withUnsafeBytes(of: &info.pvi_cdir.vip_path) { raw in
-            String(cString: raw.bindMemory(to: CChar.self).baseAddress!)
-        }
+        var info = proc_vnodepathinfo(); let size = Int32(MemoryLayout<proc_vnodepathinfo>.size)
+        return proc_pidinfo(pid, PROC_PIDVNODEPATHINFO, 0, &info, size) == size
+            ? withUnsafeBytes(of: &info.pvi_cdir.vip_path) { String(cString: $0.bindMemory(to: CChar.self).baseAddress!) } : nil
     }
-
-    /// 取不到时返回 nil，调用方应按「在用」处理。
-    /// 直接用 libproc 读取本用户进程表，避免在受限沙箱里调用 setuid 的 /bin/ps 失败。
-    static func processList() -> [(pid: pid_t, command: String)]? {
-        LiveProcessSystem.commandList()
-    }
-
+    static func processList() -> [(pid: pid_t, command: String)]? { LiveProcessSystem.commandList() }
+    private func loadSnapshot() -> [(pid: pid_t, command: String)]? { lock.withLock { if !loaded { cachedSnapshot = Self.processList(); loaded = true }; return cachedSnapshot } }
+    private func cwd(of pid: pid_t) -> String? { lock.withLock { if let hit = directories[pid] { return hit }; let r = Self.workingDirectory(of: pid); directories[pid] = .some(r); return r } }
     public func isInUse(projectDir: URL, kind: CacheKind) -> Bool {
-        guard let snapshot else { return true }
-        let project = realPath(projectDir) ?? projectDir.path
-        let needles = Self.needles(for: kind)
-        for entry in snapshot where needles.contains(where: entry.command.contains) {
-            if directories[entry.pid] == nil { directories[entry.pid] = .some(Self.workingDirectory(of: entry.pid)) }
-            guard let cwd = directories[entry.pid] ?? nil else { continue }
-            if Self.matches(command: entry.command, cwd: cwd, projectDir: project, kind: kind) { return true }
-        }
-        return false
+        guard let snapshot = loadSnapshot() else { return true }
+        let project = realPath(projectDir) ?? projectDir.path, needles = Self.cacheNeedles[kind] ?? []
+        return snapshot.contains { e in needles.contains(where: e.command.contains) && (cwd(of: e.pid).map { Self.matches(command: e.command, cwd: $0, projectDir: project, kind: kind) } ?? false) }
     }
-}
-
-extension Env {
-    /// 真实环境。设置 SWEEP_HOME 可以把所有路径指向另一个目录，用于演练。
-    public static func live() -> Env {
-        let override = ProcessInfo.processInfo.environment["SWEEP_HOME"].map { URL(fileURLWithPath: $0) }
-        let home = override ?? FileManager.default.homeDirectoryForCurrentUser
-        var env = Env(home: home, now: Date(), processProbe: LiveProcessProbe(), freeBytes: { Disk.usage(at: home).free })
-        env.externalReferences = { ExternalReferences.collect(home: home) }
-        // 演练时可以看进程表，但进程是全机共享的，不能真的结束
-        env.processSystem = LiveProcessSystem(canEnd: override == nil)
-        return env
+    public func isAppRunning(keywords: [String]) -> Bool {
+        guard let snapshot = loadSnapshot() else { return true }
+        let needles = keywords.map { $0.lowercased() }.filter { !$0.isEmpty }
+        return !needles.isEmpty && snapshot.contains { let c = $0.command.lowercased(); return needles.contains(where: c.contains) }
     }
-}
-
-public enum Disk {
-    /// free 与「系统设置 › 储存空间」口径一致（含可清除空间）。
-    public static func usage(at url: URL) -> (free: Int64, total: Int64) {
-        let keys: Set<URLResourceKey> = [.volumeAvailableCapacityForImportantUsageKey, .volumeAvailableCapacityKey, .volumeTotalCapacityKey]
-        guard let values = try? url.resourceValues(forKeys: keys) else { return (0, 0) }
-        let free = values.volumeAvailableCapacityForImportantUsage ?? Int64(values.volumeAvailableCapacity ?? 0)
-        return (free, Int64(values.volumeTotalCapacity ?? 0))
-    }
-}
-
-extension RuleID {
-    public var title: String {
-        switch self {
-        case .buildCaches: return "构建缓存"
-        case .dependencies: return "闲置项目的依赖"
-        case .workCopies: return "工作树和构建副本"
-        case .agentTemp: return "Agent 临时目录"
-        case .conversations: return "Codex 对话"
-        case .claudeConversations: return "Claude 对话"
-        case .antigravityConversations: return "Antigravity 对话"
-        case .packageCaches: return "包与工具缓存"
-        case .appCaches: return "应用缓存"
-        case .artifacts: return "Agent 产物"
-        case .recordings: return "语音输入的录音"
-        case .bigItems: return "其他大户"
-        }
-    }
-}
-
-public enum ReportText {
-    /// 把扫描结果排成可读的清单。limitPerRule 为 nil 时不截断。
-    /// disabled 里的规则照常列出（让人看得到那里有多少），但标明不会清理，也不计入合计。
-    public static func scan(_ candidates: [Candidate], limitPerRule: Int? = 15, disabled: Set<RuleID> = []) -> String {
-        var lines: [String] = []
-        for rule in RuleID.allCases {
-            let items = candidates.filter { $0.rule == rule }
-            guard !items.isEmpty else { continue }
-
-            let deletable = items.filter(\.isDelete).sorted { $0.bytes > $1.bytes }
-            if disabled.contains(rule) {
-                lines.append("\(rule.title)（已关闭，不会清理）— 打开后可清理 \(deletable.count) 项，\(Format.bytes(total(deletable)))")
-            } else {
-                lines.append("\(rule.title) — 可清理 \(deletable.count) 项，\(Format.bytes(total(deletable)))")
-            }
-            let shown = limitPerRule.map { Array(deletable.prefix($0)) } ?? deletable
-            for item in shown { lines.append(row(item)) }
-            if shown.count < deletable.count {
-                lines.append("  … 另有 \(deletable.count - shown.count) 项，\(Format.bytes(total(Array(deletable.dropFirst(shown.count)))))")
-            }
-
-            // 被保护的项逐条列出原因；普通的「最近在用」只给汇总
-            let kept = items.filter { !$0.isDelete }
-            let notable = kept.filter { $0.blockedByProcess || $0.reason.hasPrefix("已标记") }
-            for item in notable { lines.append("  保留" + row(item).dropFirst(1)) }
-            let ordinary = kept.filter { !($0.blockedByProcess || $0.reason.hasPrefix("已标记")) }
-            for (reason, group) in Dictionary(grouping: ordinary, by: \.reason).sorted(by: { $0.key < $1.key }) {
-                lines.append("  保留 \(group.count) 项，\(Format.bytes(total(group)))（\(reason)）")
-            }
-            lines.append("")
-        }
-        let all = candidates.filter { $0.isDelete && !disabled.contains($0.rule) }
-        lines.append("合计可清理 \(all.count) 项，\(Format.bytes(total(all)))")
-        return lines.joined(separator: "\n")
-    }
-
-    private static func total(_ items: [Candidate]) -> Int64 { items.reduce(0) { $0 + $1.bytes } }
-
-    private static func row(_ item: Candidate) -> String {
-        let size = Format.bytes(item.bytes)
-        return "  \(String(repeating: " ", count: max(0, 9 - size.count)))\(size)  \(item.url.path)（\(item.reason)）"
-    }
-}
-
-public enum Notifier {
-    /// 发一条系统通知。设置 SWEEP_NO_NOTIFY 可关闭（演练时用）。
-    public static func post(title: String, body: String) {
-        guard ProcessInfo.processInfo.environment["SWEEP_NO_NOTIFY"] == nil else { return }
-        func quoted(_ s: String) -> String {
-            "\"" + s.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "\"", with: "\\\"") + "\""
-        }
-        let process = Process()
-        process.executableURL = URL(fileURLWithPath: "/usr/bin/osascript")
-        process.arguments = ["-e", "display notification \(quoted(body)) with title \(quoted(title))"]
-        process.standardOutput = FileHandle.nullDevice
-        process.standardError = FileHandle.nullDevice
-        try? process.run()
-        process.waitUntilExit()
-    }
-}
-
-public struct ScanItem: Codable, Equatable {
-    public var path: String
-    public var bytes: Int64
-    public var reason: String
-}
-
-public struct KeptGroup: Codable, Equatable {
-    public var reason: String
-    public var count: Int
-    public var bytes: Int64
-}
-
-public struct ScanTotals: Equatable {
-    /// 扫描到的总量，嵌套的部分只算一次。
-    public var scanned: Int64
-    /// 开着的规则会清掉的。
-    public var cleanable: Int64
-    /// 规则关着所以不会清、但打开后能清的。
-    public var switchedOff: Int64
-    /// 命中了但会保留的。
-    public var kept: Int64
-}
-
-/// 界面上的一行分组：同一类的项合在一起显示数量和体积。
-public struct SummaryGroup: Codable, Equatable, Hashable {
-    public var label: String
-    public var count: Int
-    public var bytes: Int64
-    /// 这一组是会被清理的，还是保留的。
-    public var deletable: Bool
-}
-
-public struct RuleSummary: Codable, Equatable {
-    public var deletableCount: Int
-    public var deletableBytes: Int64
-    public var keptCount: Int
-    public var keptBytes: Int64
-    /// 可清理项里最大的几个，界面展开时显示。
-    public var top: [ScanItem] = []
-    /// 保留的项按原因分组。
-    public var kept: [KeptGroup] = []
-    /// 全部命中项按类别分组：先列会清理的，再列保留的，各自按体积从大到小。
-    public var groups: [SummaryGroup] = []
-    /// 算总账用的净值：扣掉了已经由别的规则量过的嵌套部分。旧版本存的摘要里没有，此时退回原值。
-    public var netDeletableBytes: Int64?
-    public var netKeptBytes: Int64?
-
-    public init(deletableCount: Int = 0, deletableBytes: Int64 = 0, keptCount: Int = 0, keptBytes: Int64 = 0) {
-        self.deletableCount = deletableCount
-        self.deletableBytes = deletableBytes
-        self.keptCount = keptCount
-        self.keptBytes = keptBytes
-    }
-
-    /// 旧版本存的摘要没有明细字段，缺失时按空处理。
-    public init(from decoder: Decoder) throws {
-        let c = try decoder.container(keyedBy: CodingKeys.self)
-        deletableCount = try c.decode(Int.self, forKey: .deletableCount)
-        deletableBytes = try c.decode(Int64.self, forKey: .deletableBytes)
-        keptCount = try c.decode(Int.self, forKey: .keptCount)
-        keptBytes = try c.decode(Int64.self, forKey: .keptBytes)
-        top = try c.decodeIfPresent([ScanItem].self, forKey: .top) ?? []
-        kept = try c.decodeIfPresent([KeptGroup].self, forKey: .kept) ?? []
-        groups = try c.decodeIfPresent([SummaryGroup].self, forKey: .groups) ?? []
-        netDeletableBytes = try c.decodeIfPresent(Int64.self, forKey: .netDeletableBytes)
-        netKeptBytes = try c.decodeIfPresent(Int64.self, forKey: .netKeptBytes)
-    }
-}
-
-/// 一次扫描的汇总，界面用它立即显示上次结果。
-public struct ScanSummary: Codable, Equatable {
-    public var date: Date
-    var rules: [String: RuleSummary]
-
-    public subscript(rule: RuleID) -> RuleSummary? { rules[rule.rawValue] }
-    public var deletableBytes: Int64 { rules.values.reduce(0) { $0 + $1.deletableBytes } }
-    /// 总账。关着的规则里「打开后能清」的单列一项。
-    public func totals(disabled: Set<RuleID>) -> ScanTotals {
-        var totals = ScanTotals(scanned: 0, cleanable: 0, switchedOff: 0, kept: 0)
-        for (key, rule) in rules {
-            let deletable = rule.netDeletableBytes ?? rule.deletableBytes
-            if let id = RuleID(rawValue: key), disabled.contains(id) {
-                totals.switchedOff += deletable
-            } else {
-                totals.cleanable += deletable
-            }
-            totals.kept += rule.netKeptBytes ?? rule.keptBytes
-        }
-        totals.scanned = totals.cleanable + totals.switchedOff + totals.kept
-        return totals
-    }
-
-    /// 只统计给定规则里可清理的量。界面用它来排除关着的规则。
-    public func deletable(in wanted: Set<RuleID>) -> (count: Int, bytes: Int64) {
-        wanted.compactMap { rules[$0.rawValue] }.reduce((0, Int64(0))) { ($0.0 + $1.deletableCount, $0.1 + $1.deletableBytes) }
-    }
-    public var deletableCount: Int { rules.values.reduce(0) { $0 + $1.deletableCount } }
-
-    private static let topCount = 8
-
-    public static func make(from candidates: [Candidate], date: Date) -> ScanSummary {
-        // 工作树里的依赖和缓存另有规则在量。算总账时要从工作树里扣掉，免得同一块空间算两次。
-        let containers = candidates.filter { $0.rule == .workCopies }.map { $0.url.path + "/" }
-        var nested: [String: Int64] = [:]
-        if !containers.isEmpty {
-            for candidate in candidates where candidate.rule != .workCopies {
-                let path = candidate.url.path
-                if let container = containers.first(where: path.hasPrefix) { nested[container, default: 0] += candidate.bytes }
-            }
-        }
-        func net(_ list: [Candidate]) -> Int64 {
-            list.reduce(0) { $0 + max(0, $1.bytes - (nested[$1.url.path + "/"] ?? 0)) }
-        }
-
-        var rules: [String: RuleSummary] = [:]
-        for (rule, items) in Dictionary(grouping: candidates, by: \.rule) {
-            let deletable = items.filter(\.isDelete).sorted { $0.bytes > $1.bytes }
-            let kept = items.filter { !$0.isDelete }
-            var entry = RuleSummary(deletableCount: deletable.count, deletableBytes: deletable.reduce(0) { $0 + $1.bytes },
-                                    keptCount: kept.count, keptBytes: kept.reduce(0) { $0 + $1.bytes })
-            entry.top = deletable.prefix(topCount).map { ScanItem(path: $0.url.path, bytes: $0.bytes, reason: $0.reason) }
-            entry.kept = Dictionary(grouping: kept, by: \.reason)
-                .map { KeptGroup(reason: $0.key, count: $0.value.count, bytes: $0.value.reduce(0) { $0 + $1.bytes }) }
-                .sorted { ($0.bytes, $1.reason) > ($1.bytes, $0.reason) }
-            // 有类别标签的按标签分；没有的，保留项按原因分，可清理项合成一行
-            func grouped(_ list: [Candidate], deletable: Bool) -> [SummaryGroup] {
-                Dictionary(grouping: list) { $0.category ?? (deletable ? "可清理" : $0.reason) }
-                    .map { SummaryGroup(label: $0.key, count: $0.value.count, bytes: $0.value.reduce(0) { $0 + $1.bytes }, deletable: deletable) }
-                    .sorted { ($0.bytes, $1.label) > ($1.bytes, $0.label) }
-            }
-            entry.groups = grouped(deletable, deletable: true) + grouped(kept, deletable: false)
-            entry.netDeletableBytes = net(deletable)
-            entry.netKeptBytes = net(kept)
-            rules[rule.rawValue] = entry
-        }
-        return ScanSummary(date: date, rules: rules)
-    }
-
-    public static func load(from url: URL) -> ScanSummary? {
-        (try? JSONFiles.read(ScanSummary.self, from: url)) ?? nil
-    }
-
-    public func save(to url: URL) throws {
-        try JSONFiles.write(self, to: url)
-    }
+    public func isProcessAlive(pid: Int32) -> Bool { pid > 0 && (LiveProcessSystem.bsdInfo(pid).map { $0.pbi_status != 5 } ?? (kill(pid, 0) == 0 || errno == EPERM)) }
+    public func hasOpenFileHandle(under pathPrefix: String) -> Bool? { LiveProcessSystem.openFilesHolding(prefix: pathPrefix) }
+    public func runningCommands() -> [String]? { loadSnapshot()?.map(\.command) }
 }
 
 extension Env {
     public var scanFile: URL { supportDir.appendingPathComponent("last-scan.json") }
     public var previewFile: URL { supportDir.appendingPathComponent("preview.txt") }
+    public static func live(now: Date = Date()) -> Env {
+        let override = ProcessInfo.processInfo.environment["SWEEP_HOME"].map(URL.init(fileURLWithPath:)), home = override ?? FileManager.default.homeDirectoryForCurrentUser
+        var env = Env(home: home, now: now, processProbe: LiveProcessProbe(), freeBytes: { Disk.usage(at: home).free })
+        env.externalReferences = { ExternalReferences.collect(home: home) }; env.processSystem = LiveProcessSystem(canEnd: override == nil)
+        env.systemTempCachesRoot = override == nil ? URL(fileURLWithPath: "/private/var/folders") : nil; env.usePersistentDirCache = true; return env
+    }
+    private func globBase(_ pattern: String) -> URL {
+        var url = URL(fileURLWithPath: "/")
+        for part in expand(pattern).pathComponents.dropFirst() {
+            if part.contains("*") { break }
+            url.appendPathComponent(part)
+        }
+        return url
+    }
+    public func loadDirCache(config: Config? = nil, extraRoots: [URL] = []) -> DirCache? {
+        guard usePersistentDirCache else { return nil }
+        let configRoots: [URL] = config.map { c in
+            (c.effectiveProjectRoots(env: self) + c.conversations.extraCodexRoots + c.claudeConversations.extraClaudeRoots
+                + c.antigravityConversations.extraRoots + c.recordings.extraPaths + c.packageCaches.extraPaths
+                + c.artifacts.extraPaths).map(expand)
+            + (c.agentTemp.extraGlobs + c.workCopies.extraGlobs).map(globBase)
+        } ?? []
+        let homeNorm = DirCache.normalize(home.standardizedFileURL.path), homePrefix = homeNorm == "/" ? "/" : homeNorm + "/"
+        var seen: Set<String> = [homeNorm], roots: [URL] = [home]
+        for u in (systemTempCachesRoot.map { [$0] } ?? []) + configRoots + extraRoots {
+            let norm = DirCache.normalize(u.standardizedFileURL.path)
+            guard norm != homeNorm, !norm.hasPrefix(homePrefix), seen.insert(norm).inserted else { continue }
+            roots.append(URL(fileURLWithPath: norm))
+        }
+        return DirCache.load(from: dirCacheFile, roots: roots)
+    }
+}
+
+public enum Disk {
+    public static func usage(at url: URL) -> (free: Int64, total: Int64) {
+        guard let v = try? url.resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey, .volumeAvailableCapacityKey, .volumeTotalCapacityKey]) else { return (0, 0) }
+        return (v.volumeAvailableCapacityForImportantUsage ?? Int64(v.volumeAvailableCapacity ?? 0), Int64(v.volumeTotalCapacity ?? 0))
+    }
 }
 
 extension RuleID {
-    /// 一两句话说明这条规则管什么、什么时候清。阈值取自当前设置。
-    public func detail(_ config: Config) -> String {
-        let idle = "\(Format.number(config.idleDays)) 天"
-        switch self {
-        case .buildCaches:
-            return "项目里的 .next、bun 编译残留和 Tauri 的 target。\(idle)没更新，或单个超过 \(Format.number(config.buildCaches.sizeCapGB)) GB 时清理，下次构建会重新生成。"
-        case .dependencies:
-            return "闲置项目的 node_modules 和能重建的虚拟环境。项目 \(Format.number(config.dependencies.idleDays)) 天没有改动时清理，回到项目后重新安装即可。被全局命令、技能、定时任务用到的项目不清。"
-        case .workCopies:
-            let rule = config.workCopies.enabled
-                ? "干净、\(Format.number(config.workCopies.idleDays)) 天没动、提交都在分支上的 git 工作树会被移除，分支保留。"
-                : "目前只显示体积。打开后，干净、\(Format.number(config.workCopies.idleDays)) 天没动的 git 工作树会被移除，分支保留。"
-            return "worktree 和构建副本。\(rule)不是 git 工作树的普通副本永远只展示。"
-        case .agentTemp:
-            return "Agent 构建时建的临时目录（~/.cache/bnbot-* 等）和崩溃转储。\(idle)没更新时清理。"
-        case .conversations:
-            return "Codex 的会话记录。\(Format.number(config.conversations.idleDays)) 天没更新就删除，删除后无法恢复。你在 Codex 里 pin 的、置顶项目里的、用 sweep keep 标记的都不删；已归档的安静 \(idle)就删；子 agent 的会话跟随所属对话。"
-        case .claudeConversations:
-            return "Claude Code 的会话记录，不含记忆目录。\(Format.number(config.claudeConversations.idleDays)) 天没更新且没有用 sweep keep 标记时删除，删除后无法恢复。"
-        case .antigravityConversations:
-            return "Antigravity（agy）的对话库、brain 产物与标注，不含知识库和全局 scratch 项目。\(Format.number(config.antigravityConversations.idleDays)) 天没更新就删除，删除后无法恢复。正在运行、已置顶、已标星或用 sweep keep 标记的都不删；已归档的安静 \(idle)就删；子 agent 和分支问题跟随所属对话。"
-        case .packageCaches:
-            return "Yarn、npm、pnpm、bun、uv、pip 的下载缓存和 Docker Scout。合计超过 \(Format.number(config.packageCaches.totalCapGB)) GB 时清空，之后按需重新下载。"
-        case .appCaches:
-            let kept = config.appCaches.keepAITools ? "系统缓存、浏览器测试内核和 AI 工具的缓存不动" : "系统缓存和浏览器测试内核不动"
-            return "~/Library/Caches 里其他应用的缓存。\(idle)没更新时清理；\(kept)。"
-        case .artifacts:
-            return "Agent 生成的图片、视频和浏览器录屏。\(Format.number(config.artifacts.idleDays)) 天没更新时删除，删除后无法恢复。"
-        case .recordings:
-            return "闪电说保存的历史录音。\(Format.number(config.recordings.idleDays)) 天前的删除；转写出来的文字不受影响，只是旧条目不能再回放。"
-        case .bigItems:
-            return "体积大、但不能靠删文件来清理的东西。列在这里只是让你看得见，Sweep 不会动它们。"
+    private static let meta: [RuleID: (title: String, detail: (Config, String) -> String)] = [
+        .buildCaches: ("构建缓存", { c, idle in "项目里的构建缓存（.next、Vite/Nuxt/Astro/Turbo、Swift .build、bun 残留和 Tauri target）。\(idle)没更新，或单个超过 \(Format.number(c.buildCaches.sizeCapGB)) GB 时清理，下次构建会重新生成。" }),
+        .dependencies: ("闲置项目的依赖", { c, _ in "闲置项目的 node_modules 和能重建的虚拟环境。项目 \(Format.number(c.dependencies.idleDays)) 天没有改动时清理，回到项目后重新安装即可。被全局命令、技能、定时任务用到的项目不清。" }),
+        .workCopies: ("工作树和构建副本", { c, _ in "worktree 和构建副本。\(c.workCopies.enabled ? "" : "目前只显示体积。打开后，")干净、\(Format.number(c.workCopies.idleDays)) 天没动\(c.workCopies.enabled ? "、提交都在分支上" : "")的 git 工作树会被移除，分支保留。不是 git 工作树的普通副本永远只展示。" }),
+        .agentTemp: ("Agent 临时目录", { _, idle in "Agent 构建时建的临时目录（~/.cache/bnbot-* 等）、旧版本残留和崩溃转储。\(idle)没更新时清理。" }),
+        .conversations: ("Codex 对话", { c, idle in "Codex 的会话记录。\(Format.number(c.conversations.idleDays)) 天没更新就删除，删除后无法恢复。pin 的、置顶项目里的、sweep keep 标记的都不删；已归档的安静 \(idle)就删；子 agent 跟随所属对话。" }),
+        .claudeConversations: ("Claude 对话", { c, _ in "Claude Code 的会话记录，不含记忆目录。\(Format.number(c.claudeConversations.idleDays)) 天没更新且未用 sweep keep 标记时删除，删除后无法恢复。" }),
+        .antigravityConversations: ("Antigravity 对话", { c, idle in "Antigravity（agy）的对话库、brain 产物与标注，不含知识库和全局 scratch。\(Format.number(c.antigravityConversations.idleDays)) 天没更新就删除，删除后无法恢复。运行中、置顶、标星或标记的不删；已归档安静 \(idle)就删。" }),
+        .packageCaches: ("包与工具缓存", { c, _ in "Yarn、npm、pnpm、bun、uv、pip、Homebrew 下载缓存和 Docker Scout。合计超过 \(Format.number(c.packageCaches.totalCapGB)) GB 时清空，之后按需重新下载。" }),
+        .appCaches: ("应用缓存", { c, idle in "~/Library/Caches 与系统临时缓存。\(idle)没更新且应用未运行时清理；\(c.appCaches.keepAITools ? "系统缓存、浏览器测试内核不动，AI 工具仅清无状态缓存叶、保留账号与登录数据" : "系统缓存和浏览器测试内核不动")。" }),
+        .artifacts: ("Agent 产物", { c, _ in "Agent 生成的图片、视频和浏览器录屏。\(Format.number(c.artifacts.idleDays)) 天没更新时删除，删除后无法恢复。" }),
+        .recordings: ("语音输入的录音", { c, _ in "闪电说保存的历史录音。\(Format.number(c.recordings.idleDays)) 天前的删除；转写文字不受影响，只是旧条目不能再回放。" }),
+        .bigItems: ("其他大户", { _, _ in "体积大、但不能靠删文件来清理的东西。列在这里只是让你看得见，Sweep 不会动它们。" }),
+    ]
+    public var title: String { Self.meta[self]!.title }
+    public func detail(_ config: Config) -> String { Self.meta[self]!.detail(config, "\(Format.number(config.idleDays)) 天") }
+}
+
+public enum ReportText {
+    public static func scan(_ candidates: [Candidate], limitPerRule: Int? = 15, disabled: Set<RuleID> = []) -> String {
+        let total: ([Candidate]) -> Int64 = { $0.reduce(0) { $0 + $1.bytes } }
+        let row: (Candidate) -> String = { c in let s = Format.bytes(c.bytes); return "  \(String(repeating: " ", count: max(0, 9 - s.count)))\(s)  \(c.url.path)（\(c.reason)）" }
+        var lines: [String] = []
+        for rule in RuleID.allCases {
+            let items = candidates.filter { $0.rule == rule }; guard !items.isEmpty else { continue }
+            let del = items.filter(\.isDelete).sorted { $0.bytes > $1.bytes }, kept = items.filter { !$0.isDelete }
+            lines.append("\(disabled.contains(rule) ? "\(rule.title)（已关闭，不会清理）— 打开后可清理" : "\(rule.title) — 可清理") \(del.count) 项，\(Format.bytes(total(del)))")
+            let shown = limitPerRule.map { Array(del.prefix($0)) } ?? del
+            lines += shown.map(row)
+            if shown.count < del.count { lines.append("  … 另有 \(del.count - shown.count) 项，\(Format.bytes(total(Array(del.dropFirst(shown.count)))))") }
+            let isSpecial: (Candidate) -> Bool = { $0.blockedByProcess || $0.reason.hasPrefix("已标记") }
+            lines += kept.filter(isSpecial).map { "  保留" + row($0).dropFirst(1) }
+            lines += Dictionary(grouping: kept.filter { !isSpecial($0) }, by: \.reason).sorted { $0.key < $1.key }.map { "  保留 \($0.value.count) 项，\(Format.bytes(total($0.value)))（\($0.key)）" }
+            lines.append("")
         }
+        let all = candidates.filter { $0.isDelete && !disabled.contains($0.rule) }
+        return (lines + ["合计可清理 \(all.count) 项，\(Format.bytes(total(all)))"]).joined(separator: "\n")
     }
 }
 
-/// 找出项目目录之外、指向项目内部的引用。被引用的项目即使很久没改动，依赖也在被使用。
+public enum Notifier {
+    public static func post(title: String, body: String) {
+        guard ProcessInfo.processInfo.environment["SWEEP_NO_NOTIFY"] == nil else { return }
+        let q: (String) -> String = { "\"" + $0.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "\"", with: "\\\"") + "\"" }
+        let p = Process(); p.executableURL = URL(fileURLWithPath: "/usr/bin/osascript"); p.arguments = ["-e", "display notification \(q(body)) with title \(q(title))"]
+        p.standardOutput = FileHandle.nullDevice; p.standardError = FileHandle.nullDevice; try? p.run(); p.waitUntilExit()
+    }
+}
+
+public struct ScanItem: Codable, Equatable { public var path: String, bytes: Int64, reason: String }
+public struct KeptGroup: Codable, Equatable { public var reason: String, count: Int, bytes: Int64 }
+public struct ScanTotals: Equatable { public var scanned: Int64, cleanable: Int64, switchedOff: Int64, kept: Int64 }
+public struct SummaryGroup: Codable, Equatable, Hashable { public var label: String, count: Int, bytes: Int64, deletable: Bool }
+public struct RuleSummary: Codable, Equatable {
+    public var deletableCount: Int, deletableBytes: Int64, keptCount: Int, keptBytes: Int64
+    @Default<EmptyArray<ScanItem>> public var top: [ScanItem] = []
+    @Default<EmptyArray<KeptGroup>> public var kept: [KeptGroup] = []
+    @Default<EmptyArray<SummaryGroup>> public var groups: [SummaryGroup] = []
+    public var netDeletableBytes: Int64?, netKeptBytes: Int64?
+    public init(deletableCount: Int = 0, deletableBytes: Int64 = 0, keptCount: Int = 0, keptBytes: Int64 = 0) {
+        self.deletableCount = deletableCount; self.deletableBytes = deletableBytes; self.keptCount = keptCount; self.keptBytes = keptBytes
+    }
+}
+
+public struct ScanSummary: Codable, Equatable {
+    public var date: Date; var rules: [String: RuleSummary]
+    public subscript(rule: RuleID) -> RuleSummary? { rules[rule.rawValue] }
+    public var deletableBytes: Int64 { rules.values.reduce(0) { $0 + $1.deletableBytes } }
+    public var deletableCount: Int { rules.values.reduce(0) { $0 + $1.deletableCount } }
+    public func totals(disabled: Set<RuleID>) -> ScanTotals {
+        var t = ScanTotals(scanned: 0, cleanable: 0, switchedOff: 0, kept: 0)
+        for (k, r) in rules {
+            let d = r.netDeletableBytes ?? r.deletableBytes
+            if let id = RuleID(rawValue: k), disabled.contains(id) { t.switchedOff += d } else { t.cleanable += d }
+            t.kept += r.netKeptBytes ?? r.keptBytes
+        }
+        t.scanned = t.cleanable + t.switchedOff + t.kept; return t
+    }
+    public func deletable(in wanted: Set<RuleID>) -> (count: Int, bytes: Int64) { wanted.compactMap { rules[$0.rawValue] }.reduce((0, Int64(0))) { ($0.0 + $1.deletableCount, $0.1 + $1.deletableBytes) } }
+    public static func make(from candidates: [Candidate], date: Date) -> ScanSummary {
+        let containers = candidates.filter { $0.rule == .workCopies }.map { $0.url.path + "/" }
+        var nested: [String: Int64] = [:], rules: [String: RuleSummary] = [:]
+        for c in candidates where !containers.isEmpty && c.rule != .workCopies { if let hit = containers.first(where: c.url.path.hasPrefix) { nested[hit, default: 0] += c.bytes } }
+        let sum: ([Candidate]) -> Int64 = { $0.reduce(0) { $0 + $1.bytes } }
+        let net: ([Candidate]) -> Int64 = { $0.reduce(0) { $0 + max(0, $1.bytes - (nested[$1.url.path + "/"] ?? 0)) } }
+        let bucket: ([Candidate], (Candidate) -> String) -> [(key: String, count: Int, bytes: Int64)] = { Dictionary(grouping: $0, by: $1).map { ($0.key, $0.value.count, sum($0.value)) }.sorted { ($0.2, $1.0) > ($1.2, $0.0) } }
+        for (rule, items) in Dictionary(grouping: candidates, by: \.rule) {
+            let del = items.filter(\.isDelete).sorted { $0.bytes > $1.bytes }, kept = items.filter { !$0.isDelete }
+            var e = RuleSummary(deletableCount: del.count, deletableBytes: sum(del), keptCount: kept.count, keptBytes: sum(kept))
+            e.top = del.prefix(8).map { ScanItem(path: $0.url.path, bytes: $0.bytes, reason: $0.reason) }
+            e.kept = bucket(kept, \.reason).map { KeptGroup(reason: $0.key, count: $0.count, bytes: $0.bytes) }
+            e.groups = bucket(del) { $0.category ?? "可清理" }.map { SummaryGroup(label: $0.key, count: $0.count, bytes: $0.bytes, deletable: true) }
+                + bucket(kept) { $0.category ?? $0.reason }.map { SummaryGroup(label: $0.key, count: $0.count, bytes: $0.bytes, deletable: false) }
+            e.netDeletableBytes = net(del); e.netKeptBytes = net(kept); rules[rule.rawValue] = e
+        }
+        return ScanSummary(date: date, rules: rules)
+    }
+    public static func load(from url: URL) -> ScanSummary? { (try? JSONFiles.read(ScanSummary.self, from: url)) ?? nil }
+    public func save(to url: URL) throws { try JSONFiles.write(self, to: url) }
+}
+
 public enum ExternalReferences {
-    /// 这些目录里的符号链接解析后的真实路径。`@scope` 目录再往下看一层（npm 的 scoped 包）。
     public static func linkTargets(in directories: [URL]) -> [String] {
-        let fm = FileManager.default
         var out: [String] = []
         func visit(_ dir: URL, scoped: Bool) {
-            for name in (try? fm.contentsOfDirectory(atPath: dir.path)) ?? [] {
+            for name in FileManager.default.names(at: dir.path) {
                 let url = dir.appendingPathComponent(name)
-                switch FileKind.of(url) {
-                case .symlink:
-                    if let real = realPath(url) { out.append(real) }
-                case .directory where !scoped && name.hasPrefix("@"):
-                    visit(url, scoped: true)
-                default:
-                    continue
-                }
+                if case .symlink = FileKind.of(url), let real = realPath(url) { out.append(real) }
+                else if !scoped, name.hasPrefix("@"), FileKind.of(url) == .directory { visit(url, scoped: true) }
             }
         }
-        for dir in directories { visit(dir, scoped: false) }
-        return out
+        directories.forEach { visit($0, scoped: false) }; return out
     }
-
-    /// 定时任务配置里出现的所有绝对路径，包括写在 shell 命令字符串中间的。
     public static func launchAgentPaths(in directory: URL) -> [String] {
         var out: [String] = []
-        func collect(_ value: Any) {
-            if let text = value as? String {
-                for token in text.split(whereSeparator: { " \t\n\"';&|=<>()".contains($0) }) {
-                    if token.hasPrefix("/") {
-                        out.append(String(token))
-                    } else if token.hasPrefix("~/") {
-                        out.append(NSString(string: String(token)).expandingTildeInPath)
-                    }
+        func collect(_ v: Any) {
+            if let text = v as? String {
+                for tok in text.split(whereSeparator: { " \t\n\"';&|=<>()".contains($0) }) {
+                    if tok.hasPrefix("/") { out.append(String(tok)) } else if tok.hasPrefix("~/") { out.append(NSString(string: String(tok)).expandingTildeInPath) }
                 }
-            } else if let list = value as? [Any] {
-                list.forEach(collect)
-            } else if let dict = value as? [String: Any] {
-                dict.values.forEach(collect)
-            }
+            } else if let list = v as? [Any] { list.forEach(collect) } else if let dict = v as? [String: Any] { dict.values.forEach(collect) }
         }
-        for name in (try? FileManager.default.contentsOfDirectory(atPath: directory.path)) ?? [] where name.hasSuffix(".plist") {
-            guard let data = try? Data(contentsOf: directory.appendingPathComponent(name)),
-                  let plist = try? PropertyListSerialization.propertyList(from: data, format: nil) else { continue }
-            collect(plist)
+        for name in FileManager.default.names(at: directory.path) where name.hasSuffix(".plist") {
+            if let d = try? Data(contentsOf: directory.appendingPathComponent(name)), let plist = try? PropertyListSerialization.propertyList(from: d, format: nil) { collect(plist) }
         }
         return out
     }
-
     public static func collect(home: URL) -> [String] {
-        let fm = FileManager.default
-        func children(_ rel: String) -> [URL] {
-            let dir = home.appendingPathComponent(rel)
-            return ((try? fm.contentsOfDirectory(atPath: dir.path)) ?? []).map { dir.appendingPathComponent($0) }
-        }
-        // 全局安装的包、PATH 上的命令、各 agent 的技能目录
-        var dirs = ["/opt/homebrew/lib/node_modules", "/usr/local/lib/node_modules", "/opt/homebrew/bin", "/usr/local/bin"]
-            .map { URL(fileURLWithPath: $0) }
-        dirs += [".bun/install/global/node_modules", ".bun/bin", ".local/bin", "Library/pnpm", ".yarn/bin", ".config/yarn/link",
-                 ".claude/skills", ".codex/skills", ".bnbot/skills", ".gemini/config/skills", ".agents/skills"].map(home.appendingPathComponent)
-        dirs += children("Library/pnpm/global").map { $0.appendingPathComponent("node_modules") }
-        dirs += children(".nvm/versions/node").flatMap { [$0.appendingPathComponent("lib/node_modules"), $0.appendingPathComponent("bin")] }
+        let children: (String) -> [URL] = { let d = home.appendingPathComponent($0); return FileManager.default.names(at: d.path).map(d.appendingPathComponent) }
+        let dirs = ["/opt/homebrew/lib/node_modules", "/usr/local/lib/node_modules", "/opt/homebrew/bin", "/usr/local/bin"].map(URL.init(fileURLWithPath:))
+            + [".bun/install/global/node_modules", ".bun/bin", ".local/bin", "Library/pnpm", ".yarn/bin", ".config/yarn/link",
+               ".claude/skills", ".codex/skills", ".bnbot/skills", ".gemini/config/skills", ".agents/skills"].map(home.appendingPathComponent)
+            + children("Library/pnpm/global").map { $0.appendingPathComponent("node_modules") }
+            + children(".nvm/versions/node").flatMap { [$0.appendingPathComponent("lib/node_modules"), $0.appendingPathComponent("bin")] }
         return linkTargets(in: dirs) + launchAgentPaths(in: home.appendingPathComponent("Library/LaunchAgents"))
+    }
+    public static func scan(env: Env, config: Config = Config()) -> [String] {
+        let roots = config.effectiveProjectRoots(env: env).map { env.expand($0).path.lowercased() + "/" }
+        return Set(env.externalReferences().filter { ref in roots.contains { ref.lowercased().hasPrefix($0) } }).sorted()
     }
 }

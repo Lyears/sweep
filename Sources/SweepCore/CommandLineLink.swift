@@ -1,20 +1,11 @@
 import Foundation
 
-/// 下载版 app 首次启动时，把 app 里自带的命令行链接到 ~/.local/bin/sweep，
-/// 这样 agent 才能运行 `sweep keep`。
+/// 首次启动时把 app 自带命令行链接到 ~/.local/bin/sweep，供 agent 运行 `sweep keep`。
 public enum CommandLineLink {
     public enum Outcome: Equatable {
-        case created
-        case updated
-        case alreadyLinked
-        /// 那里已经有一个普通文件（通常是从源码安装的命令行），不动它。
-        case keptExistingFile
-        /// 那里的链接指向别的东西，不动它。
-        case keptForeignLink
-        case failed(String)
+        case created, updated, alreadyLinked, keptExistingFile, keptForeignLink, failed(String)
     }
 
-    /// 只在路径空着、或原来就是指向某个 Sweep.app 里命令行的链接时才动手。
     public static func install(target: URL, at link: URL) -> Outcome {
         let fm = FileManager.default
         switch FileKind.of(link) {

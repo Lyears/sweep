@@ -52,12 +52,12 @@ macOS 菜单栏小工具：自动清理构建缓存、闲置依赖、各类下�
 
 | 规则 | 匹配范围 | 清理条件 | 默认 |
 |---|---|---|---|
-| 构建缓存 | `~/Projects` 下的 `.next`、`.next-*`、`*.bun-build`、`src-tauri/target` | 3 天没更新，或单个超过 10 GB | 开 |
+| 构建缓存 | `~/Projects`（及默认自动发现的 `~/Documents/Projects`、`~/Documents/Codex`）下的 `.next`、`.next-*`、`.turbo`、`.nuxt`、`.output`、`.svelte-kit`、`.astro`、`.parcel-cache`、`.expo`、SwiftPM `.build/{out,index-build,arm64-apple-macosx,x86_64-apple-macosx}`（永不碰 `checkouts`/`repositories`）、`*.bun-build`、`src-tauri/target`（校验 43 字节 `CACHEDIR.TAG` 签名） | 3 天没更新，或单个超过 10 GB | 开 |
 | 闲置项目的依赖 | `node_modules`，以及有锁文件或 requirements 的虚拟环境 | 所在项目 14 天没有改动 | 开 |
-| 工作树和构建副本 | `~/Projects/*-worktrees/*`、`~/Projects/*-build*`、`~/.codex/worktrees/*/*` | 干净、14 天没动、提交都在分支上的 git 工作树 | 关 |
-| 包与工具缓存 | Yarn、npm、pnpm、bun、uv、pip 的下载缓存，Docker Scout | 合计超过 20 GB 时全部清空 | 开 |
-| 应用缓存 | `~/Library/Caches` 下其他应用的缓存 | 3 天没更新 | 开 |
-| Agent 临时目录 | `~/.cache/bnbot-*`、`~/Library/Caches/bnbot-*`、`~/.gemini/antigravity/crashes/*` | 3 天没更新 | 开 |
+| 工作树和构建副本 | `~/Projects/*-worktrees/*`、`~/Projects/*-build*`、`~/.codex/worktrees/*/*`、`~/.claude/worktrees/*/*` | 干净、14 天没动、提交都在分支上的 git 工作树 | 关 |
+| 包与工具缓存 | Yarn、npm、pnpm、bun、uv、pip、`Homebrew/downloads`、`Homebrew/Cask`（永不删 `Homebrew/api`），Docker Scout | 合计超过 20 GB 时全部清空 | 开 |
+| 应用缓存 | `~/Library/Caches` 下其他应用的缓存（跳过 `Homebrew`、`Google` 与常见 EDR 安全软件前缀，并校验 Chromium `SingletonLock` 活锁）、AI 应用精准无状态缓存叶（Codex、Antigravity、Claude、Chrome DevTools MCP），以及 `/private/var/folders` 下的 Chromium `code_sign_clone` 残留 | 3 天没更新（AI 应用需已退出；`code_sign_clone` 需通过 5 重守卫） | 开 |
+| Agent 临时目录 | `~/.cache/bnbot-*`、`~/Library/Caches/bnbot-*`、`~/.gemini/antigravity/crashes/*`，以及 AI Agent 旧版本二进制修剪（Claude Desktop、Claude CLI、Cursor Agent、`agent-browser`） | 3 天没更新；旧版本保留激活版本 + 1 个上一版本（不确定激活版本时不删） | 开 |
 | Codex 对话 | `~/.codex/sessions`、`archived_sessions` 里的会话文件，含压缩后的 `.jsonl.zst` | 见下一节 | 开 |
 | Claude 对话 | `~/.claude/projects/*/<uuid>.jsonl` 及同名目录 | 7 天没更新且未标记 | 开 |
 | Antigravity 对话 | `~/.gemini/antigravity`（及 `-ide`、`-cli`）下的对话库、`brain/<uuid>` 与标注 | 见下一节 | 开 |
@@ -71,10 +71,12 @@ macOS 菜单栏小工具：自动清理构建缓存、闲置依赖、各类下�
 
 几个取舍：
 
-- **构建缓存有体积上限**。一直在用的项目永远不会「3 天没更新」，那个 136G 的缓存正是这样长出来的。超过上限时如果检测到 dev server 在跑，就不删，改为发通知。
-- **包缓存按体积而不是按时间**。它们一直在被使用，定期清空只会反复重新下载。
+- **默认项目根自动发现**。当 `projectRoots` 保持默认值 `["~/Projects"]` 时，若 `~/Documents/Projects` 或 `~/Documents/Codex` 存在会自动纳入扫描（并在整盘统计中避免与个人文件重复计算）；显式自定义 `projectRoots` 时不做改动。
+- **构建缓存有体积上限与密钥保护**。一直在用的项目永远不会「3 天没更新」，那个 136G 的缓存正是这样长出来的。超过上限时如果检测到 dev server 在跑，就不删，改为发通知。任何包含 `*-keypair.json` 的构建缓存一律保留，`src-tauri/target` 须通过 43 字节 `CACHEDIR.TAG` 标准签名校验才会命中。
+- **包缓存按体积而不是按时间**。它们一直在被使用，定期清空只会反复重新下载。Homebrew 只清理 `Homebrew/downloads` 和 `Homebrew/Cask`，永不删 `Homebrew/api`。
 - **依赖按项目是否活跃判断**。项目的活跃时间取源码、git 操作和最近一次安装三者中最新的；同一个 git 仓库里的包共用一个时间，避免只清掉 monorepo 的一部分。
-- **应用缓存默认保留 AI 工具的**。名字里含 openai、claude、codex、bnbot、cursor 等关键词的照常列出体积，但不清理。
+- **应用缓存安全加固，AI 应用仅清无状态缓存叶**。`~/Library/Caches` 顶层默认跳过 `Homebrew`、`Google`、常见 EDR 安全软件前缀、AI 工具目录，并对带 Chromium `SingletonLock` 活锁的目录阻断清理。针对 Codex、Antigravity、Claude 和 Chrome DevTools MCP，只在应用退出后清理精准无状态缓存叶（`Cache`、`Code Cache`、`GPUCache` 等），绝不碰 Cookies、登录态或本地存储。`/private/var/folders` 下的 Chromium `code_sign_clone` 残留必须同时通过 5 重 fail-closed 守卫（白名单 Chromium 包名、唯一 `.app`/`.app.bundle` 子项且 `CFBundleIdentifier` 一致且可执行文件非软链、静置 ≥ 1 小时、浏览器未运行、无进程打开文件句柄）。
+- **AI Agent 旧版本二进制 fail-closed 修剪**。对 Claude Desktop、Claude CLI、Cursor Agent、`agent-browser` 仅保留当前激活版本和 1 个上一版本；若激活版本或运行中进程列表无法确认，一个都不删。
 - **工作树只移除有把握的**。必须是 git 工作树、没有任何未提交或未跟踪的改动、当前提交在某个分支上。移除的只是检出的文件，分支留在主仓库里。不是 git 工作树的普通副本永远只展示。
 
 ### Codex 对话怎么判断
@@ -119,7 +121,7 @@ Sweep 只读地查看 Antigravity 的 `conversation_summaries.db` 和 `annotatio
 1. 每一项在删除前重新校验：必须真实存在、本身不是符号链接、解析符号链接后严格位于该规则的根目录内。
 2. 路径中含 `memory` 或 `.git` 的一律拒绝。Claude 的记忆目录因此不可能被删。
 3. 对话只认 UUID 形态的文件名，同级的其他文件不会命中。
-4. 构建缓存和依赖里只要有被 git 跟踪的文件就跳过；git 给不出结论时也跳过。
+4. 构建缓存和依赖里只要有被 git 跟踪的文件就跳过；git 给不出结论时也跳过。构建缓存含 `*-keypair.json` 一律保留，`target` 目录须通过 43 字节 `CACHEDIR.TAG` 签名校验。
 5. 被项目目录之外引用的项目，依赖一律保留。引用来源包括全局 link 的包、PATH 上的命令、各 agent 的技能链接、定时任务配置。`sweep refs` 可以查看当前识别到的引用。
 6. 读不全的目录一律保留。
 7. 配置文件损坏时整次运行中止，不回退到默认值。
@@ -154,7 +156,15 @@ sweep unkeep "标签"        # 取消标记
 
 面板里的「完整占用」把整块硬盘按区域列出：项目代码、Agent 与开发工具、缓存、应用数据、应用容器、临时文件、你的文件、应用程序、系统，以及量不到的部分。每块显示体积、其中 Sweep 能清多少，并说明这块能不能删、该怎么处理。
 
-测量整个主目录要两三分钟，所以跟在扫描后面在后台做，结果缓存 6 小时；也可以点「刷新」或运行 `sweep storage`。「读不到的部分」是已用空间减去能量到的各块，主要是受系统保护的目录（微信、浏览器、邮件、照片图库、废纸篓）。
+首次冷测量整个主目录要两三分钟，所以跟在扫描后面在后台做，结果缓存 6 小时；后续热扫描会直接复用持久化目录缓存。也可以点「刷新」或运行 `sweep storage [--refresh]`。「读不到的部分」是已用空间减去能量到的各块，主要是受系统保护的目录（微信、浏览器、邮件、照片图库、废纸篓）。
+
+### 三层高性能扫描引擎
+
+为了在不牺牲准确性的前提下让菜单栏扫描和定时清理都足够快：
+
+1. **L1 `getattrlistbulk` 批量属性遍历**：一次系统调用批量读取目录项类型、体积、修改时间、链接数与 inode，大幅减少单文件 stat 开销并精准去重硬链接。
+2. **L2 清理模式早停**：清理模式（`ScanMode.cleanup`）下直接跳过关闭的规则与仅展示项，并在遇到晚于闲置截止时间的新文件时立刻早停，不再深挖目录树。
+3. **L3 持久化目录缓存 + `FSEvents` 增量失效**：将目录测量结果持久化到 `dir-cache.bin`，下次运行时通过 `FSEvents` 回放只失效发生变动的路径及其祖先（事件丢失或缓存校验不匹配时安全回退全量重扫）。
 
 ## 结束闲置的 agent 进程
 
@@ -197,15 +207,15 @@ sweep procs on | off  # 开启 / 关闭自动结束
 ## 命令行
 
 ```bash
-  sweep scan [--all] [--tight] [--rule <规则>]  # 只扫描，列出会清理什么；--rule 可只扫指定规则
-sweep scan --timing             # 各规则扫描耗时
-sweep run [--dry-run] [--tight] # 立即清理
-sweep status                    # 状态
-sweep refs                      # 被外部引用的项目路径
-sweep storage                   # 整块硬盘的占用和每块能不能删
-sweep arm | disarm              # 开启 / 关闭自动清理
-sweep procs [--all] [--end]     # agent 留下的进程；--end 立即结束闲置够久的
-sweep procs on | off            # 开启 / 关闭自动结束闲置进程
+sweep scan [--all] [--tight] [--rule <规则>]  # 只扫描，列出会清理什么；可重复传 --rule 过滤指定规则
+sweep scan --timing [--rule <规则>]           # 各规则扫描耗时
+sweep run [--dry-run] [--tight]               # 立即清理
+sweep status                                  # 状态
+sweep refs                                    # 被外部引用的项目路径
+sweep storage [--refresh]                     # 整块硬盘的占用和每块能不能删（--refresh 跳过目录缓存重测）
+sweep arm | disarm                            # 开启 / 关闭自动清理
+sweep procs|processes [--all] [--end]         # agent 留下的进程（processes 为 procs 别名）；--end 立即结束闲置够久的
+sweep procs|processes on | off                # 开启 / 关闭自动结束闲置进程
 ```
 
 设置 `SWEEP_HOME=/某个目录` 可以把所有路径指向另一个目录，用来演练而不碰真实数据。
@@ -214,7 +224,7 @@ sweep procs on | off            # 开启 / 关闭自动结束闲置进程
 
 | 内容 | 路径 |
 |---|---|
-| 配置、标记名单、运行状态、上次扫描结果、进程观察记录 | `~/Library/Application Support/Sweep/` |
+| 配置、标记名单、运行状态、上次扫描结果、目录缓存（`dir-cache.bin`）、进程观察记录 | `~/Library/Application Support/Sweep/` |
 | 清理日志（每次删了什么、结束了哪些进程、多大、为什么） | `~/Library/Logs/Sweep/sweep.log` |
 | 定时任务的输出 | `~/Library/Logs/Sweep/launchd.log` |
 

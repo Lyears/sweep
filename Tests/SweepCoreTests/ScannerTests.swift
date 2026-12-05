@@ -207,10 +207,19 @@ private func scan(_ h: TempHome, _ rule: RuleID, config: Config = Config(),
     @Test func testIdleTauriTargetWithCacheTagIsDeletable() {
         let h = TempHome()
         h.file("Projects/desk/src-tauri/Cargo.toml")
-        h.file("Projects/desk/src-tauri/target/CACHEDIR.TAG")
+        h.file("Projects/desk/src-tauri/target/CACHEDIR.TAG", text: "Signature: 8a477f597d28d172789f06886806bc55\n")
         h.file("Projects/desk/src-tauri/target/debug/app.bin", bytes: 9_000)
         h.age("Projects/desk/src-tauri/target", daysAgo: 6)
         XCTAssertEqual(scan(h, .buildCaches).deletable.map(\.url.lastPathComponent), ["target"])
+    }
+
+    @Test func testTargetWithInvalidCacheDirTagSignatureIsIgnored() {
+        let h = TempHome()
+        h.file("Projects/desk/src-tauri/Cargo.toml")
+        h.file("Projects/desk/src-tauri/target/CACHEDIR.TAG", text: "not a valid cache tag\n")
+        h.file("Projects/desk/src-tauri/target/debug/app.bin", bytes: 9_000)
+        h.age("Projects/desk/src-tauri/target", daysAgo: 30)
+        XCTAssertEqual(scan(h, .buildCaches), [])
     }
 
     @Test func testTargetWithoutCacheTagIsIgnored() {
@@ -222,7 +231,7 @@ private func scan(_ h: TempHome, _ rule: RuleID, config: Config = Config(),
 
     @Test func testTargetOutsideSrcTauriIsIgnored() {
         let h = TempHome()
-        h.file("Projects/desk/target/CACHEDIR.TAG")
+        h.file("Projects/desk/target/CACHEDIR.TAG", text: "Signature: 8a477f597d28d172789f06886806bc55\n")
         h.age("Projects/desk", daysAgo: 30)
         XCTAssertEqual(scan(h, .buildCaches), [])
     }
